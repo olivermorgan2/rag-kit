@@ -55,7 +55,7 @@ Tools (all return structured JSON):
 
 | Tool | Signature | Behavior |
 |---|---|---|
-| `list_collections` | `()` | Registry entries + per-collection doc/chunk counts and last-run time read from each registry DB. |
+| `list_collections` | `()` | Registry entries + per-collection document count and last-indexed time read from each registry DB. |
 | `list_models` | `()` | The curated model table plus a note that any OpenRouter embedding-model ID is accepted, and the `local` (sentence-transformers, $0) option. |
 | `create_collection` | `(name, folders, scope, model?, chunking?, target_tokens?, include?, exclude?)` | Validates folders exist and name is free; registers the collection; runs the indexer's `plan()` and returns file counts + estimated tokens + estimated cost. **Embeds nothing.** |
 | `index_collection` | `(name, full_rebuild=false)` | Runs the index synchronously via the collection's `Settings`; returns final counts (new/modified/deleted/failed/chunks/tokens). |
