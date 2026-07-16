@@ -113,6 +113,11 @@ explain sibling-collection approach, show cost before embedding.
 - **Missing API key** at index/search time: clear message; suggest the local provider.
 - **Concurrent index on one collection**: the kit's single-writer lock error is
   returned as a clean tool error ("an index is already running for this collection").
+  The lock is per-process only: two separate Claude windows (two MCP server
+  processes) indexing the same collection at the same time are not blocked across
+  processes. This is a documented limitation, not corruption risk — worst case is
+  wasted embedding spend from a redundant run. Decision: document it for v0.1
+  rather than add a cross-process lockfile.
 - **Vanished data dirs**: pruned on registry load, reported in `list_collections`.
 - **Unknown collection name**: error listing available names.
 

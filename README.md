@@ -79,6 +79,10 @@ embedding model during setup. Collections can be **global** (`~/.rag-kit/`) or
 embedding model and chunking strategy — so you can index many folders, or the same
 folder several ways, side by side.
 
+Note: the indexing lock is per-process. Two Claude windows indexing the *same*
+collection simultaneously are not blocked across processes — the result is wasted
+embedding spend rather than corruption, but avoid it.
+
 ## Configuration
 
 Configuration layers, lowest to highest precedence: built-in defaults → `config.yaml` →

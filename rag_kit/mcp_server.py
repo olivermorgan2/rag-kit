@@ -225,6 +225,8 @@ def search(collection: str, query: str, top_k: int | None = None) -> dict:
     Results carry full provenance: path, title, heading, offsets, and whether
     each hit matched semantically, by keyword, or both.
     """
+    if top_k is not None and top_k < 1:
+        raise CollectionError(f"top_k must be >= 1 (got {top_k}).")
     store = _store()
     settings = store.settings_for(collection)
     if top_k is not None:

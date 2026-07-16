@@ -150,3 +150,37 @@ def test_list_prunes_vanished_data_dirs(store, corpus):
     assert pruned == ["gone"]
     records, pruned = store.list()  # pruning persisted
     assert pruned == []
+
+
+def test_read_corrupt_registry_raises_collection_error(store, corpus):
+    store.create(name="notes", folders=_folders(corpus), scope="global",
+                 embedding_provider="fake", embedding_model="fake",
+                 embedding_price_per_mtok=0.0)
+    store.registry_path.write_text("{not json")
+    with pytest.raises(CollectionError, match="corrupt"):
+        store.get("notes")
+
+
+def test_write_is_atomic_no_temp_left_behind(store, corpus):
+    store.create(name="notes", folders=_folders(corpus), scope="global",
+                 embedding_provider="fake", embedding_model="fake",
+                 embedding_price_per_mtok=0.0)
+    leftovers = [p for p in store.home.iterdir() if p.suffix == ".tmp"]
+    assert leftovers == []
+    records, _ = store.list()
+    assert [r["name"] for r in records] == ["notes"]
+
+
+def test_delete_refuses_suspicious_data_dir(store, corpus, tmp_path):
+    store.create(name="notes", folders=_folders(corpus), scope="global",
+                 embedding_provider="fake", embedding_model="fake",
+                 embedding_price_per_mtok=0.0)
+    decoy = tmp_path / "precious"
+    decoy.mkdir()
+    (decoy / "keep.txt").write_text("do not delete")
+    records = store._read()
+    records["notes"]["data_dir"] = str(decoy)
+    store._write(records)
+    with pytest.raises(CollectionError, match="Refusing to delete"):
+        store.delete("notes")
+    assert (decoy / "keep.txt").exists()

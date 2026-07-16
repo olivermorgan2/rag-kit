@@ -20,13 +20,13 @@ dependencies = [
 
 [project.optional-dependencies]
 local = ["sentence-transformers>=3.0"]
-mcp = ["mcp>=1.2"]
+mcp = ["mcp>=1.2,<2"]
 
 [project.scripts]
 rag-kit-mcp = "rag_kit.mcp_server:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0", "ruff>=0.5", "mcp>=1.2"]
+dev = ["pytest>=8.0", "ruff>=0.5", "mcp>=1.2,<2"]
 
 [tool.ruff]
 line-length = 100

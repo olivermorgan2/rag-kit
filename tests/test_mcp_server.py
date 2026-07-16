@@ -85,7 +85,6 @@ def test_create_collection_rolls_back_on_plan_failure(home, corpus, monkeypatch)
         raise OSError("disk exploded")
 
     # Use a separate monkeypatch context for the plan mock to avoid undoing RAGKIT_HOME
-    from unittest.mock import patch
     with patch.object(mcp_server.Indexer, "plan", boom):
         with pytest.raises(CollectionError, match="rolled back"):
             mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
@@ -149,7 +148,6 @@ def test_index_collection_missing_api_key_raises_collection_error(home, corpus, 
 def test_index_collection_wraps_job_already_running(home, corpus):
     mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
                                  model="fake")
-    from unittest.mock import patch
     with patch.object(mcp_server.Indexer, "run",
                       side_effect=JobAlreadyRunningError("an indexing job is already running")):
         with pytest.raises(CollectionError, match="already running"):
@@ -208,3 +206,21 @@ def test_search_wraps_embedding_error(home, corpus):
     with patch.object(mcp_server, "hybrid_search", side_effect=EmbeddingError("bad key")):
         with pytest.raises(CollectionError, match="bad key"):
             mcp_server.search("book", "anything")
+
+
+def test_search_rejects_bad_top_k(home, corpus):
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake")
+    mcp_server.index_collection("book")
+    with pytest.raises(CollectionError, match="top_k"):
+        mcp_server.search("book", "anything", top_k=0)
+
+
+def test_create_collection_exclude_pattern_shrinks_plan(home, corpus):
+    out_all = mcp_server.create_collection(name="all", folders=[str(corpus)],
+                                           scope="global", model="fake")
+    out_filtered = mcp_server.create_collection(name="filtered", folders=[str(corpus)],
+                                                scope="global", model="fake",
+                                                exclude="ch2*")
+    assert out_all["plan"]["new"] == 2
+    assert out_filtered["plan"]["new"] == 1

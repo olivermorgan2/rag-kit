@@ -10,6 +10,7 @@ passes something else (the MCP server honors ``$RAGKIT_HOME``).
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import time
@@ -41,11 +42,31 @@ class CollectionStore:
     def _read(self) -> dict:
         if not self.registry_path.exists():
             return {}
-        return json.loads(self.registry_path.read_text())
+        text = self.registry_path.read_text()
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise CollectionError(
+                f"Collections registry {self.registry_path} is corrupt or not a JSON object "
+                f"({exc}). Fix or delete that file and re-create your collections."
+            ) from exc
+        if not isinstance(payload, dict):
+            raise CollectionError(
+                f"Collections registry {self.registry_path} is corrupt or not a JSON object "
+                f"(top-level value is {type(payload).__name__}, not an object). Fix or delete "
+                "that file and re-create your collections."
+            )
+        return payload
 
     def _write(self, records: dict) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
-        self.registry_path.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n")
+        # Multiple rag-kit MCP processes (one per Claude window) may share this
+        # file; write to a temp file and os.replace() so readers never observe a
+        # torn/partial write. Last-writer-wins races remain possible, which is
+        # acceptable for a single-user tool.
+        tmp_path = self.registry_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp_path, self.registry_path)
 
     # ------------------------------------------------------------------ #
     # API
@@ -134,10 +155,30 @@ class CollectionStore:
     def delete(self, name: str) -> dict:
         """Remove the registry entry and index data. Source files are never touched."""
         record = self.get(name)
+        data_dir = record["data_dir"]
+        data_dir_path = Path(data_dir)
+        looks_like_ours = data_dir_path.name == name and (
+            data_dir_path.parent.name == ".rag-kit"
+            or data_dir_path.parent == self.home / "collections"
+        )
+        if not looks_like_ours:
+            raise CollectionError(
+                f"Refusing to delete {data_dir!r}: it does not look like a rag-kit index "
+                f"directory for collection {name!r}. If collections.json was hand-edited, fix "
+                "the data_dir or remove the entry manually."
+            )
         records = self._read()
         del records[name]
         self._write(records)
-        shutil.rmtree(record["data_dir"], ignore_errors=True)
+        try:
+            shutil.rmtree(data_dir)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise CollectionError(
+                f"Removed the registry entry for {name!r} but could not delete {data_dir}: "
+                f"{exc}. Remove it manually."
+            ) from exc
         return record
 
     def settings_for(self, name: str) -> Settings:
