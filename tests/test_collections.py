@@ -94,6 +94,13 @@ def test_create_rejects_folder_entry_without_path(store):
                      embedding_price_per_mtok=0.0)
 
 
+def test_create_rejects_empty_folder_path(store):
+    with pytest.raises(CollectionError, match="path"):
+        store.create(name="a", folders=[{"path": "", "include": "", "exclude": ""}],
+                     scope="global", embedding_provider="fake", embedding_model="fake",
+                     embedding_price_per_mtok=0.0)
+
+
 def test_get_unknown_lists_known_names(store, corpus):
     store.create(name="notes", folders=_folders(corpus), scope="global",
                  embedding_provider="fake", embedding_model="fake",
