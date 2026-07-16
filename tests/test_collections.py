@@ -119,3 +119,34 @@ def test_delete_removes_entry_and_data_but_not_sources(store, corpus):
     assert removed["name"] == "notes"
     records, _ = store.list()
     assert records == []
+
+
+def test_settings_for_builds_collection_settings(store, corpus, monkeypatch):
+    # An env var must NOT leak into a collection's settings.
+    monkeypatch.setenv("RAGKIT_CHUNKING_STRATEGY", "token")
+    store.create(name="notes", folders=_folders(corpus), scope="global",
+                 embedding_provider="fake", embedding_model="fake",
+                 embedding_price_per_mtok=0.0, chunking_strategy="structure",
+                 chunk_target_tokens=400)
+    s = store.settings_for("notes")
+    assert str(s.data_dir) == str(store.home / "collections" / "notes")
+    assert s.embedding_provider == "fake"
+    assert s.chunking_strategy == "structure"
+    assert s.chunk_target_tokens == 400
+
+
+def test_list_prunes_vanished_data_dirs(store, corpus):
+    import shutil
+
+    store.create(name="keep", folders=_folders(corpus), scope="global",
+                 embedding_provider="fake", embedding_model="fake",
+                 embedding_price_per_mtok=0.0)
+    store.create(name="gone", folders=_folders(corpus), scope="global",
+                 embedding_provider="fake", embedding_model="fake",
+                 embedding_price_per_mtok=0.0)
+    shutil.rmtree(store.home / "collections" / "gone")
+    records, pruned = store.list()
+    assert [r["name"] for r in records] == ["keep"]
+    assert pruned == ["gone"]
+    records, pruned = store.list()  # pruning persisted
+    assert pruned == []
