@@ -212,3 +212,21 @@ class TestClassifyChanges:
         assert [f.path.name for f in changes[FileChange.MODIFIED]] == ["a.md"]
         assert changes[FileChange.UNCHANGED] == []
         assert changes[FileChange.DELETED] == [str(root / "b.md")]
+
+
+# --------------------------------------------------------------------- #
+# per-file failure isolation during scanning
+# --------------------------------------------------------------------- #
+
+
+def test_unreadable_file_is_skipped_not_fatal(tmp_path, settings):
+    """A file that stats fine but cannot be opened must not abort the scan."""
+    if os.geteuid() == 0:
+        pytest.skip("running as root: permission bits are not enforced")
+    root = make_root(tmp_path, {"good.md": "readable", "locked.md": "unreadable"})
+    (root / "locked.md").chmod(0o000)
+    try:
+        found = scan_roots([spec(root)], settings)
+    finally:
+        (root / "locked.md").chmod(0o644)
+    assert paths_of(found, root) == {"good.md"}

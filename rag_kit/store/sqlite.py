@@ -6,6 +6,12 @@ the FTS rows in a single transaction. Deleted files are tombstoned (deleted_at
 set) rather than removed, so change classification can distinguish "seen
 before, gone now" from "never seen"; a tombstoned path that reappears is
 revived in place, keeping its doc_id stable.
+
+Thread safety: one connection is shared between the FastAPI event-loop thread
+and the background index-job thread, and sqlite transaction scope is
+per-connection. An internal RLock therefore serializes every method, so one
+thread's transaction can never be committed or rolled back by another thread's
+statements interleaving with it.
 """
 
 from __future__ import annotations
@@ -13,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -112,41 +119,47 @@ class SqliteRegistry:
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        # The connection is shared across threads (event loop + index job);
+        # self._lock serializes all access — see the module docstring.
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.executescript(_SCHEMA)
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     # ------------------------------------------------------------------ #
     # watched folders
     # ------------------------------------------------------------------ #
 
     def add_watched_folder(self, path: str, include: str, exclude: str) -> int:
-        with self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO watched_folders (path, include, exclude, added_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT (path) DO UPDATE SET include = excluded.include,
-                                                 exclude = excluded.exclude
-                """,
-                (path, include, exclude, time.time()),
-            )
-        row = self._conn.execute(
-            "SELECT folder_id FROM watched_folders WHERE path = ?", (path,)
-        ).fetchone()
-        return int(row["folder_id"])
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO watched_folders (path, include, exclude, added_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT (path) DO UPDATE SET include = excluded.include,
+                                                     exclude = excluded.exclude
+                    """,
+                    (path, include, exclude, time.time()),
+                )
+            row = self._conn.execute(
+                "SELECT folder_id FROM watched_folders WHERE path = ?", (path,)
+            ).fetchone()
+            return int(row["folder_id"])
 
     def list_watched_folders(self) -> list[dict]:
-        rows = self._conn.execute(
-            "SELECT folder_id, path, include, exclude, added_at "
-            "FROM watched_folders ORDER BY folder_id"
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT folder_id, path, include, exclude, added_at "
+                "FROM watched_folders ORDER BY folder_id"
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def remove_watched_folder(self, folder_id: int) -> list[str]:
@@ -155,7 +168,7 @@ class SqliteRegistry:
         Chunk rows and FTS entries are removed here; the caller is responsible
         for vector cleanup (vector metadata carries doc_id for that purpose).
         """
-        with self._conn:
+        with self._lock, self._conn:
             row = self._conn.execute(
                 "SELECT path FROM watched_folders WHERE folder_id = ?", (folder_id,)
             ).fetchone()
@@ -186,10 +199,19 @@ class SqliteRegistry:
     # ------------------------------------------------------------------ #
 
     def get_document_state(self) -> dict[str, tuple[str, float]]:
-        rows = self._conn.execute(
-            "SELECT path, file_hash, modified_at FROM documents WHERE deleted_at IS NULL"
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT path, file_hash, modified_at FROM documents WHERE deleted_at IS NULL"
+            ).fetchall()
         return {r["path"]: (r["file_hash"], r["modified_at"]) for r in rows}
+
+    def resolve_doc_id(self, path: str) -> str | None:
+        """doc_id of the row (live or tombstoned) for a path, or None."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT doc_id FROM documents WHERE path = ?", (str(path),)
+            ).fetchone()
+        return row["doc_id"] if row is not None else None
 
     def upsert_document(
         self,
@@ -198,19 +220,29 @@ class SqliteRegistry:
         parse_error: str | None,
         chunks: list[Chunk],
         title: str | None = None,
+        doc_id: str | None = None,
+        chunk_ids: list[str] | None = None,
     ) -> str:
         """Replace a document and its chunks atomically; returns doc_id.
 
         Reuses (and revives) an existing row for the same path — including a
-        tombstoned one — keeping doc_id stable across re-indexing.
+        tombstoned one — keeping doc_id stable across re-indexing. ``doc_id``
+        and ``chunk_ids`` may be pre-minted by the caller (the indexer does so
+        to write vectors before this commit); an existing row's doc_id always
+        wins over a passed one.
         """
+        if chunk_ids is not None and len(chunk_ids) != len(chunks):
+            raise ValueError("chunk_ids must match chunks one-to-one")
         path = str(f.path)
         now = time.time()
-        with self._conn:
+        with self._lock, self._conn:
             row = self._conn.execute(
                 "SELECT doc_id FROM documents WHERE path = ?", (path,)
             ).fetchone()
-            doc_id = row["doc_id"] if row is not None else str(uuid.uuid4())
+            if row is not None:
+                doc_id = row["doc_id"]
+            elif doc_id is None:
+                doc_id = str(uuid.uuid4())
             self._conn.execute(
                 """
                 INSERT INTO documents (doc_id, path, source_root, file_type, size, file_hash,
@@ -249,9 +281,11 @@ class SqliteRegistry:
                 (doc_id,),
             )
             self._conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+            if chunk_ids is None:
+                chunk_ids = [str(uuid.uuid4()) for _ in chunks]
             chunk_rows = [
                 (
-                    str(uuid.uuid4()),
+                    chunk_ids[i],
                     doc_id,
                     c.chunk_index,
                     c.heading,
@@ -261,7 +295,7 @@ class SqliteRegistry:
                     c.end_offset,
                     c.token_count,
                 )
-                for c in chunks
+                for i, c in enumerate(chunks)
             ]
             self._conn.executemany(
                 "INSERT INTO chunks (chunk_id, doc_id, chunk_index, heading, page, text, "
@@ -276,14 +310,15 @@ class SqliteRegistry:
 
     def get_chunk_ids(self, doc_id: str) -> list[str]:
         """chunk_ids currently stored for a document (for vector bookkeeping)."""
-        rows = self._conn.execute(
-            "SELECT chunk_id FROM chunks WHERE doc_id = ? ORDER BY chunk_index", (doc_id,)
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT chunk_id FROM chunks WHERE doc_id = ? ORDER BY chunk_index", (doc_id,)
+            ).fetchall()
         return [r["chunk_id"] for r in rows]
 
     def tombstone_document(self, path: str) -> tuple[str, list[str]]:
         """Mark deleted; returns (doc_id, chunk_ids) for vector cleanup."""
-        with self._conn:
+        with self._lock, self._conn:
             row = self._conn.execute(
                 "SELECT doc_id FROM documents WHERE path = ?", (str(path),)
             ).fetchone()
@@ -312,20 +347,36 @@ class SqliteRegistry:
     # ------------------------------------------------------------------ #
 
     def get_collection_fingerprint(self) -> dict | None:
-        row = self._conn.execute(
-            "SELECT provider, model, dimension, chunking FROM collections WHERE id = 1"
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT provider, model, dimension, chunking FROM collections WHERE id = 1"
+            ).fetchone()
         return dict(row) if row is not None else None
 
     def set_collection_fingerprint(
         self, provider: str, model: str, dimension: int, chunking: str
     ) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 "INSERT OR REPLACE INTO collections (id, provider, model, dimension, chunking) "
                 "VALUES (1, ?, ?, ?, ?)",
                 (provider, model, dimension, chunking),
             )
+
+    def delete_collection(self) -> None:
+        """Wipe the indexed collection in one transaction (PRD FR-10).
+
+        Removes every document, chunk, FTS row, run record, and the
+        compatibility fingerprint. Watched-folder registrations and app
+        settings survive so the user can re-index later. The caller is
+        responsible for resetting the vector store.
+        """
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM chunks_fts")
+            self._conn.execute("DELETE FROM chunks")
+            self._conn.execute("DELETE FROM documents")
+            self._conn.execute("DELETE FROM collections")
+            self._conn.execute("DELETE FROM index_runs")
 
     # ------------------------------------------------------------------ #
     # keyword search
@@ -336,11 +387,12 @@ class SqliteRegistry:
         match = _escape_fts_query(query)
         if not match:
             return []
-        rows = self._conn.execute(
-            "SELECT chunk_id, bm25(chunks_fts) AS rank FROM chunks_fts "
-            "WHERE chunks_fts MATCH ? ORDER BY rank LIMIT ?",
-            (match, limit),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT chunk_id, bm25(chunks_fts) AS rank FROM chunks_fts "
+                "WHERE chunks_fts MATCH ? ORDER BY rank LIMIT ?",
+                (match, limit),
+            ).fetchall()
         return [(r["chunk_id"], -float(r["rank"])) for r in rows]
 
     # ------------------------------------------------------------------ #
@@ -348,16 +400,16 @@ class SqliteRegistry:
     # ------------------------------------------------------------------ #
 
     def start_run(self, estimated_tokens: int) -> int:
-        with self._conn:
+        with self._lock, self._conn:
             cur = self._conn.execute(
                 "INSERT INTO index_runs (started_at, status, estimated_tokens) "
                 "VALUES (?, 'running', ?)",
                 (time.time(), estimated_tokens),
             )
-        return int(cur.lastrowid)  # type: ignore[arg-type]
+            return int(cur.lastrowid)  # type: ignore[arg-type]
 
     def finish_run(self, run_id: int, status: str, counts: dict, actual_tokens: int) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 "UPDATE index_runs SET finished_at = ?, status = ?, counts = ?, "
                 "actual_tokens = ? WHERE run_id = ?",
@@ -365,11 +417,12 @@ class SqliteRegistry:
             )
 
     def list_runs(self, limit: int = 20) -> list[dict]:
-        rows = self._conn.execute(
-            "SELECT run_id, started_at, finished_at, status, counts, estimated_tokens, "
-            "actual_tokens FROM index_runs ORDER BY run_id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT run_id, started_at, finished_at, status, counts, estimated_tokens, "
+                "actual_tokens FROM index_runs ORDER BY run_id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
         out = []
         for r in rows:
             d = dict(r)
@@ -389,25 +442,27 @@ class SqliteRegistry:
         if not chunk_ids:
             return []
         placeholders = ",".join("?" * len(chunk_ids))
-        rows = self._conn.execute(
-            f"""
-            SELECT c.chunk_id, c.doc_id, c.chunk_index, c.heading, c.page, c.text,
-                   c.start_offset, c.end_offset, c.token_count,
-                   d.path, d.title, d.source_root, d.file_type
-            FROM chunks c JOIN documents d ON d.doc_id = c.doc_id
-            WHERE c.chunk_id IN ({placeholders})
-            """,
-            chunk_ids,
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT c.chunk_id, c.doc_id, c.chunk_index, c.heading, c.page, c.text,
+                       c.start_offset, c.end_offset, c.token_count,
+                       d.path, d.title, d.source_root, d.file_type
+                FROM chunks c JOIN documents d ON d.doc_id = c.doc_id
+                WHERE c.chunk_id IN ({placeholders})
+                """,
+                chunk_ids,
+            ).fetchall()
         by_id = {r["chunk_id"]: dict(r) for r in rows}
         return [by_id[cid] for cid in chunk_ids if cid in by_id]
 
     def counts_by_root(self) -> dict:
         """source_root -> live (non-tombstoned) document count."""
-        rows = self._conn.execute(
-            "SELECT source_root, COUNT(*) AS n FROM documents "
-            "WHERE deleted_at IS NULL GROUP BY source_root"
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT source_root, COUNT(*) AS n FROM documents "
+                "WHERE deleted_at IS NULL GROUP BY source_root"
+            ).fetchall()
         return {r["source_root"]: r["n"] for r in rows}
 
     def list_documents(self, status: str | None = None) -> list[dict]:
@@ -421,5 +476,6 @@ class SqliteRegistry:
         if status is not None:
             sql += " AND parse_status = ?"
             params = (status,)
-        rows = self._conn.execute(sql + " ORDER BY path", params).fetchall()
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY path", params).fetchall()
         return [dict(r) for r in rows]

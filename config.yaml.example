@@ -1,0 +1,57 @@
+# rag-kit configuration — copy to config.yaml to use.
+#
+# Precedence: built-in defaults < config.yaml < environment variables (.env supported,
+# prefix RAGKIT_). Every key below is shown with its default; uncomment to override.
+#
+# API keys are NEVER read from this file. Set RAGKIT_API_KEY or OPENROUTER_API_KEY
+# in the environment (see .env.example).
+
+# --- Storage -----------------------------------------------------------------
+# Everything (SQLite registry, Chroma vectors) lives under this directory.
+#data_dir: data
+
+# --- Server ------------------------------------------------------------------
+# The host is always 127.0.0.1 and is intentionally not configurable in v1.
+#port: 8642
+
+# --- Embeddings --------------------------------------------------------------
+# "openai_compatible" (default; needs an API key) or "local"
+# (fully offline; requires: uv sync --extra local).
+#embedding_provider: openai_compatible
+
+# Any OpenAI-compatible /embeddings endpoint. Default is OpenRouter.
+#embedding_base_url: https://openrouter.ai/api/v1
+
+#embedding_model: openai/text-embedding-3-small
+
+# USD per million tokens — used only for the pre-run cost estimate shown in the UI.
+#embedding_price_per_mtok: 0.02
+
+# Number of texts sent per embedding API request.
+#embedding_batch_size: 64
+
+# --- Chunking ----------------------------------------------------------------
+# One of: sentence | token | semantic | structure (see README, arXiv:2601.14123).
+# Changing the strategy or its parameters flags the collection for a full reindex.
+#chunking_strategy: sentence
+
+# Target chunk size in (estimated) tokens.
+#chunk_target_tokens: 800
+
+# Overlap in tokens; only used by the "token" strategy. The default of 0 follows
+# the paper's finding that overlap adds cost without quality benefit.
+#chunk_overlap_tokens: 0
+
+# --- Search ------------------------------------------------------------------
+# Number of results returned per query.
+#top_k: 10
+
+# Cap on the total retrieved context per query, in estimated tokens.
+#max_context_tokens: 2500
+
+# --- Scanning ----------------------------------------------------------------
+# Files larger than this are skipped.
+#max_file_size_mb: 50
+
+# Whether to index hidden files and descend into hidden directories.
+#include_hidden: false

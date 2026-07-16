@@ -11,18 +11,23 @@ as indexing itself. The 4-bytes-per-token heuristic mirrors
 disclosure. The ``semantic`` strategy also embeds sentences at chunking time
 (FR-4/FR-6), roughly doubling the embedded tokens, so its estimate is doubled.
 
-Per-file atomicity: nothing is committed for a file until parse + chunk + embed
-have all succeeded; the registry then replaces the document and its chunks in a
-single transaction, after which stale vectors are deleted and the new ones
-upserted. Chunk ids are minted by the registry, so the registry write must
-precede the vector write; a crash between the two leaves a document whose
-chunks lack vectors, and a full rebuild restores consistency.
+Per-file atomicity and convergence (success criterion 6): nothing is committed
+for a file until parse + chunk + embed have all succeeded. Chunk ids are minted
+here so the new vectors can be written BEFORE the registry transaction commits;
+a crash between the two leaves the registry's old hash in place, so the next
+run re-processes the file, and any orphaned vectors from the crashed attempt
+match no registry row and are filtered out of search results. The collection
+fingerprint is likewise only written after a run completes, so an interrupted
+incompatible rebuild keeps failing loudly (instead of silently skipping files
+whose vectors were dropped) until a rebuild finishes.
 """
 
 from __future__ import annotations
 
 import threading
+import uuid
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from rag_kit.chunkers import fingerprint_for
@@ -52,6 +57,25 @@ class IncompatibleCollectionError(RuntimeError):
 
 class JobAlreadyRunningError(RuntimeError):
     """A second indexing job was requested while one is active (FR-10)."""
+
+
+@contextmanager
+def writer_lock():
+    """Acquire the process-wide single-writer lock without blocking.
+
+    Every operation that mutates the index (index runs, folder removal,
+    collection deletion) must hold this lock so it cannot interleave with a
+    running job. Raises JobAlreadyRunningError when the lock is held.
+    """
+    if not _RUN_LOCK.acquire(blocking=False):
+        raise JobAlreadyRunningError(
+            "An indexing job is already running; only one job may run at a time. "
+            "Retry when the active job finishes."
+        )
+    try:
+        yield
+    finally:
+        _RUN_LOCK.release()
 
 
 @dataclass
@@ -144,15 +168,8 @@ class Indexer:
         lock, and IncompatibleCollectionError if the embedding/chunking
         configuration no longer matches the collection (unless full_rebuild).
         """
-        if not _RUN_LOCK.acquire(blocking=False):
-            raise JobAlreadyRunningError(
-                "An indexing job is already running; only one job may run at a time. "
-                "Retry when the active job finishes."
-            )
-        try:
+        with writer_lock():
             return self._run_locked(plan, full_rebuild, on_progress)
-        finally:
-            _RUN_LOCK.release()
 
     def _run_locked(
         self,
@@ -184,14 +201,11 @@ class Indexer:
         total = len(to_index) + len(plan.deleted)
         done = 0
 
-        # path -> doc_id for live documents, so stale vectors can be cleared.
-        doc_ids = {d["path"]: d["doc_id"] for d in self.registry.list_documents()}
-
         run_id = self.registry.start_run(plan.estimated_tokens)
         status = "completed"
         try:
             for f, category in to_index:
-                self._index_file(f, category, counts, doc_ids)
+                self._index_file(f, category, counts)
                 done += 1
                 _emit(on_progress, "index", str(f.path), done, total)
 
@@ -202,6 +216,11 @@ class Indexer:
                     counts["deleted"] += 1
                 done += 1
                 _emit(on_progress, "delete", path, done, total)
+
+            # Record the fingerprint only once the run has completed: writing
+            # it up front would let an interrupted incompatible rebuild pass
+            # the next incremental check while vectors are still missing.
+            self.registry.set_collection_fingerprint(**self._expected_fingerprint())
         except BaseException:
             status = "failed"
             raise
@@ -228,8 +247,10 @@ class Indexer:
     def _check_compatibility(self, full_rebuild: bool) -> None:
         """Compare config to the stored collection fingerprint (PRD FR-4/FR-5).
 
-        First run sets the fingerprint; full_rebuild rewrites it; any other
-        mismatch aborts with instructions to rebuild.
+        Any mismatch aborts unless this is a full rebuild. The fingerprint
+        itself is written by _run_locked only after the run completes, so a
+        rebuild that is interrupted keeps failing this check on incremental
+        re-runs instead of silently skipping files whose vectors were dropped.
         """
         expected = self._expected_fingerprint()
         stored = self.registry.get_collection_fingerprint()
@@ -243,7 +264,6 @@ class Indexer:
             # Every stored vector is invalid under the new configuration, and Chroma
             # pins a collection's dimension at first insert, so start vectors fresh.
             self._reset_vectors()
-        self.registry.set_collection_fingerprint(**expected)
 
     def _reset_vectors(self) -> None:
         """Drop and recreate the vector collection for an incompatible rebuild.
@@ -266,13 +286,14 @@ class Indexer:
             name=name, metadata={"hnsw:space": "cosine"}
         )
 
-    def _index_file(
-        self, f: ScannedFile, category: str, counts: dict, doc_ids: dict[str, str]
-    ) -> None:
+    def _index_file(self, f: ScannedFile, category: str, counts: dict) -> None:
         """Parse, chunk, embed, and commit one file; parse failures never abort."""
         path = str(f.path)
-        old_doc_id = doc_ids.get(path)
-        old_chunk_ids = self.registry.get_chunk_ids(old_doc_id) if old_doc_id else []
+        # Reuse the existing doc_id (live or tombstoned) so it stays stable and
+        # stale vectors can be cleared; new paths mint one now so the vector
+        # metadata can be written before the registry commit.
+        doc_id = self.registry.resolve_doc_id(path) or str(uuid.uuid4())
+        old_chunk_ids = self.registry.get_chunk_ids(doc_id)
 
         try:
             parser = get_parser(f.file_type)
@@ -281,11 +302,10 @@ class Indexer:
             parsed = parser.parse(f.path)
         except ParseError as exc:
             # FR-3: record per-file failure (replacing any stale chunks) and continue.
-            doc_id = self.registry.upsert_document(
-                f, parse_status="failed", parse_error=str(exc), chunks=[]
+            self.registry.upsert_document(
+                f, parse_status="failed", parse_error=str(exc), chunks=[], doc_id=doc_id
             )
             self.vectors.delete(old_chunk_ids)
-            doc_ids[path] = doc_id
             counts["failed"] += 1
             return
 
@@ -296,11 +316,12 @@ class Indexer:
         # anything for this file is committed, so a re-run converges.
         vectors = self.embedder.embed_texts(texts) if texts else []
 
-        doc_id = self.registry.upsert_document(
-            f, parse_status="ok", parse_error=None, chunks=chunks, title=parsed.title
-        )
-        self.vectors.delete(old_chunk_ids)  # clear stale vectors (modified / rebuild)
-        new_chunk_ids = self.registry.get_chunk_ids(doc_id)
+        # Convergence ordering: write the new vectors (under freshly minted
+        # chunk ids) BEFORE the registry commit. A crash between the two leaves
+        # the registry's old hash in place, so the file is re-processed on the
+        # next run; orphaned vectors from the crashed attempt match no registry
+        # row and are filtered out of search results.
+        new_chunk_ids = [str(uuid.uuid4()) for _ in chunks]
         metadatas = [
             {
                 "doc_id": doc_id,
@@ -311,7 +332,16 @@ class Indexer:
             for _ in new_chunk_ids
         ]
         self.vectors.add(new_chunk_ids, vectors, metadatas)
-        doc_ids[path] = doc_id
+        self.registry.upsert_document(
+            f,
+            parse_status="ok",
+            parse_error=None,
+            chunks=chunks,
+            title=parsed.title,
+            doc_id=doc_id,
+            chunk_ids=new_chunk_ids,
+        )
+        self.vectors.delete(old_chunk_ids)  # clear stale vectors (modified / rebuild)
 
         counts[category] += 1
         counts["chunks"] += len(chunks)

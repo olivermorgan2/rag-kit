@@ -292,3 +292,112 @@ def test_plan_estimates_and_categories(tmp_path: Path) -> None:
     rebuild_plan = idx.plan(full_rebuild=True)
     assert rebuild_plan.estimated_tokens == 200 // 4 + 800 // 4
     assert isinstance(rebuild_plan, IndexPlan) and rebuild_plan.full_rebuild
+
+
+# --------------------------------------------------------------------------- #
+# convergence after interruption (success criterion 6)
+# --------------------------------------------------------------------------- #
+
+
+class ExplodingEmbeddings(FakeEmbeddings):
+    """FakeEmbeddings that fails after N embed_texts calls (simulated crash)."""
+
+    def __init__(self, dimension: int = 32, fail_after: int = 1) -> None:
+        super().__init__(dimension=dimension)
+        self.calls = 0
+        self.fail_after = fail_after
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        self.calls += 1
+        if self.calls > self.fail_after:
+            raise RuntimeError("synthetic embedding failure")
+        return super().embed_texts(texts)
+
+
+def test_interrupted_incompatible_rebuild_converges(tmp_path: Path) -> None:
+    """A rebuild that dies after resetting vectors must not pass later
+    incremental fingerprint checks (which would silently skip files whose
+    vectors were dropped); it must keep demanding a rebuild until one finishes.
+    """
+    docs = tmp_path / "docs"
+    write(docs / "a.md", "First document about anchors and harbors.")
+    write(docs / "b.md", "Second document about beacons and lighthouses.")
+
+    idx = make_indexer(tmp_path, docs)
+    idx.run()
+    total_vectors = idx.vectors.count()
+    assert total_vectors == 2
+
+    # Change the embedding model (rebuild required) and crash after one file.
+    exploding = ExplodingEmbeddings(dimension=16, fail_after=1)
+    idx2 = Indexer(idx.settings, idx.registry, idx.vectors, exploding, idx.chunker)
+    with pytest.raises(RuntimeError, match="synthetic"):
+        idx2.run(full_rebuild=True)
+    assert idx.registry.list_runs()[0]["status"] == "failed"
+
+    # The fingerprint was NOT rewritten by the failed rebuild, so an
+    # incremental re-run refuses to skip the files whose vectors are missing…
+    idx3 = Indexer(
+        idx.settings, idx.registry, idx.vectors, FakeEmbeddings(dimension=16), idx.chunker
+    )
+    with pytest.raises(IncompatibleCollectionError, match="full rebuild"):
+        idx3.run()
+
+    # …and repeating the full rebuild converges to a complete, consistent index.
+    counts = idx3.run(full_rebuild=True)
+    assert counts["failed"] == 0
+    assert idx.vectors.count() == total_vectors
+    fp = idx.registry.get_collection_fingerprint()
+    assert fp is not None and fp["dimension"] == 16
+
+
+def test_crash_between_vector_and_registry_writes_converges(tmp_path: Path) -> None:
+    """If the process dies after embedding but before the registry commit,
+    nothing is recorded for the file and the next run re-processes it."""
+    docs = tmp_path / "docs"
+    write(docs / "a.md", "Document about anchors and moorings.")
+    idx = make_indexer(tmp_path, docs)
+
+    real_add = idx.vectors.add
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("synthetic vector-store failure")
+
+    idx.vectors.add = boom  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="synthetic"):
+        idx.run()
+    idx.vectors.add = real_add  # type: ignore[method-assign]
+
+    # The registry never committed the file, so the re-run picks it up again.
+    counts = idx.run()
+    assert counts["new"] == 1
+    assert counts["skipped"] == 0
+    assert idx.vectors.count() == counts["chunks"] >= 1
+    assert len(idx.registry.list_documents(status="ok")) == 1
+
+
+# --------------------------------------------------------------------------- #
+# delete collection (FR-10)
+# --------------------------------------------------------------------------- #
+
+
+def test_delete_collection_wipes_index_but_keeps_folders(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    write(docs / "a.md", "Document about anchors.")
+    idx = make_indexer(tmp_path, docs)
+    idx.run()
+    assert idx.vectors.count() > 0
+
+    idx.vectors.reset()
+    idx.registry.delete_collection()
+
+    assert idx.vectors.count() == 0
+    assert idx.registry.list_documents() == []
+    assert idx.registry.list_runs() == []
+    assert idx.registry.get_collection_fingerprint() is None
+    assert idx.registry.list_watched_folders() != []  # source roots survive
+
+    # the collection can be rebuilt from scratch afterwards
+    counts = idx.run()
+    assert counts["new"] == 1
+    assert idx.vectors.count() == counts["chunks"]

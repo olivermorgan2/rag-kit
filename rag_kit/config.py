@@ -58,4 +58,13 @@ def load_settings(config_path: Path | None = None) -> Settings:
     file_values: dict = {}
     if path.exists():
         file_values = yaml.safe_load(path.read_text()) or {}
+    # Security NFR: API keys come from the environment ONLY. A key placed in
+    # config.yaml is ignored rather than silently honored.
+    file_values.pop("api_key", None)
+    # Init kwargs outrank env sources in pydantic-settings, so passing every
+    # yaml key would invert the documented precedence (defaults < config.yaml
+    # < environment). Drop yaml keys the environment / .env already sets and
+    # pass only the remainder as init kwargs.
+    env_set_fields = Settings().model_fields_set
+    file_values = {k: v for k, v in file_values.items() if k not in env_set_fields}
     return Settings(**file_values)

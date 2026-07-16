@@ -1,0 +1,28 @@
+Glowcast — Frequently Asked Questions
+
+What is Glowcast?
+Glowcast is Lumenmark's flagship product: a screen-sharing and broadcast tool
+for engineering teams that streams a terminal or editor session to any browser
+with sub-second latency.
+
+How much does Glowcast cost?
+Glowcast has three subscription tiers. The Solo tier is free forever for one
+concurrent broadcast. The Team tier costs 12 EUR per seat per month billed
+annually. The Enterprise tier adds single sign-on and audit logs; contact
+sales for Enterprise pricing.
+
+Can I get a refund?
+Yes. Annual subscriptions come with a 30-day money-back guarantee: cancel
+within 30 days of purchase and support issues a full refund, no questions
+asked. After 30 days a refund is prorated for the unused months. Monthly
+subscriptions can be cancelled any time but are not refunded for the current
+month.
+
+Does Glowcast record my broadcasts?
+No. Broadcasts are transient by default and nothing is stored on Lumenmark
+servers. Recording is an opt-in Team-tier feature and recordings stay in your
+own cloud storage bucket.
+
+How do I upgrade or downgrade my subscription?
+Change tiers on the billing page. Upgrades apply immediately and the price
+difference is prorated; downgrades take effect at the next renewal date.

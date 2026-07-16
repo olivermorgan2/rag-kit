@@ -363,3 +363,74 @@ def test_chroma_add_empty_noop(vs: ChromaVectorStore) -> None:
     vs.add([], [], [])
     vs.delete([])
     assert vs.count() == 0
+
+
+# --------------------------------------------------------------------- #
+# delete collection (FR-10)
+# --------------------------------------------------------------------- #
+
+
+def test_delete_collection_wipes_index_state(reg: SqliteRegistry) -> None:
+    reg.add_watched_folder("/root", "", "")
+    reg.upsert_document(make_file("/root/a.md"), "ok", None, make_chunks(["alpha text"]))
+    reg.set_collection_fingerprint("fake", "fake-bow-32", 32, "sentence:800:0")
+    run_id = reg.start_run(10)
+    reg.finish_run(run_id, "completed", {"new": 1}, 10)
+
+    reg.delete_collection()
+
+    assert reg.list_documents() == []
+    assert reg.get_document_state() == {}
+    assert reg.keyword_search("alpha", 10) == []
+    assert reg.get_collection_fingerprint() is None
+    assert reg.list_runs() == []
+    assert len(reg.list_watched_folders()) == 1  # folder registrations survive
+
+
+# --------------------------------------------------------------------- #
+# cross-thread transaction isolation
+# --------------------------------------------------------------------- #
+
+
+def test_concurrent_writes_from_two_threads_stay_consistent(reg: SqliteRegistry) -> None:
+    """Writes from a background thread must not interleave with (or commit /
+    roll back) the other thread's in-flight transaction on the shared
+    connection."""
+    import threading
+
+    errors: list[BaseException] = []
+    n = 50
+
+    def upserts() -> None:
+        try:
+            for i in range(n):
+                reg.upsert_document(
+                    make_file(f"/root/t{i}.md"), "ok", None, make_chunks(["one two", "three"])
+                )
+        except BaseException as exc:  # pragma: no cover - surfaced via assert below
+            errors.append(exc)
+
+    def folders() -> None:
+        try:
+            for i in range(n):
+                reg.add_watched_folder(f"/other{i}", "", "")
+                reg.tombstone_document(f"/root/t{i}.md")  # may or may not exist yet
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=upserts), threading.Thread(target=folders)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+
+    assert not errors
+    assert all(not t.is_alive() for t in threads)
+    # every surviving (non-tombstoned) document has exactly its two chunks,
+    # each mirrored in FTS — no half-committed upserts
+    for doc in reg.list_documents():
+        chunk_ids = reg.get_chunk_ids(doc["doc_id"])
+        assert len(chunk_ids) == 2
+        assert len(reg.get_chunks(chunk_ids)) == 2
+    hits = reg.keyword_search("three", n * 2)
+    assert len(hits) == len(reg.list_documents())

@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Search · rag-kit{% endblock %}
+{% block content %}
+<h1>Search</h1>
+
+<form method="get" action="/">
+  <input type="text" name="q" value="{{ q }}" size="40" placeholder="Search your documents…"
+         autofocus>
+  <select name="source_root" title="Filter by source root">
+    <option value="">All folders</option>
+    {% for f in folders %}
+      <option value="{{ f.path }}" {% if f.path == source_root %}selected{% endif %}>
+        {{ f.path }}
+      </option>
+    {% endfor %}
+  </select>
+  <select name="file_type" title="Filter by file type">
+    <option value="">All types</option>
+    {% for ft in file_types %}
+      <option value="{{ ft }}" {% if ft == file_type %}selected{% endif %}>{{ ft }}</option>
+    {% endfor %}
+  </select>
+  <button type="submit">Search</button>
+</form>
+
+{% if error %}
+  <p class="error">Search failed: {{ error }}</p>
+{% endif %}
+
+{% if searched and not error %}
+  <p class="muted">{{ results | length }} result{{ "" if results | length == 1 else "s" }}
+    for “{{ q }}”</p>
+
+  {% for r in results %}
+    <div class="card">
+      <div>
+        <strong>#{{ r.rank }}</strong>
+        {% for leg in r.matched_by %}
+          <span class="badge badge-{{ leg }}">{{ leg }}</span>
+        {% endfor %}
+        <span class="muted">score {{ "%.3f" | format(r.score) }}</span>
+      </div>
+      <div>
+        {% if r.title %}<strong>{{ r.title }}</strong>{% endif %}
+        {% if r.heading %}<span class="muted"> › {{ r.heading }}</span>{% endif %}
+        {% if r.page %}<span class="muted"> · page {{ r.page }}</span>{% endif %}
+      </div>
+      <div><code>{{ r.path }}</code></div>
+      <p>{{ r.snippet }}</p>
+      <details>
+        <summary>Details</summary>
+        <pre>{{ r.text }}</pre>
+        <p class="muted">
+          chunk {{ r.chunk_index }} · offsets {{ r.start_offset }}–{{ r.end_offset }}
+          · {{ r.token_count }} tokens · chunk_id <code>{{ r.chunk_id }}</code>
+          · doc_id <code>{{ r.doc_id }}</code>
+        </p>
+      </details>
+      <form class="inline" method="post" action="/open">
+        <input type="hidden" name="path" value="{{ r.path }}">
+        <button type="submit">Open file</button>
+      </form>
+    </div>
+  {% else %}
+    <p>No results. Try different terms, or check that the folder is indexed on the
+      <a href="/index">Index</a> page.</p>
+  {% endfor %}
+{% endif %}
+{% endblock %}

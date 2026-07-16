@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Folders · rag-kit{% endblock %}
+{% block content %}
+<h1>Watched folders</h1>
+
+{% if folders %}
+  <table>
+    <thead>
+      <tr>
+        <th>Path</th>
+        <th>Include</th>
+        <th>Exclude</th>
+        <th>Documents</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for f in folders %}
+        <tr>
+          <td><code>{{ f.path }}</code></td>
+          <td><code>{{ f.include or "(defaults: md, txt, pdf, docx)" }}</code></td>
+          <td><code>{{ f.exclude or "—" }}</code></td>
+          <td>{{ f.doc_count }}</td>
+          <td>
+            <form class="inline" method="post" action="/folders/remove">
+              <input type="hidden" name="folder_id" value="{{ f.folder_id }}">
+              <button type="submit"
+                      title="Remove this folder and delete its documents from the index">
+                Remove
+              </button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% else %}
+  <p>No folders registered yet. Add one below, then run indexing from the
+    <a href="/index">Index</a> page.</p>
+{% endif %}
+
+<h2>Add a folder</h2>
+<form method="post" action="/folders/add">
+  <p>
+    <label>Path
+      <input type="text" name="path" size="50" placeholder="/path/to/documents" required>
+    </label>
+  </p>
+  <p>
+    <label>Include patterns
+      <input type="text" name="include" size="30" placeholder="e.g. md, notes/**/*.txt">
+    </label>
+    <span class="muted">comma-separated globs; empty = md, txt, pdf, docx</span>
+  </p>
+  <p>
+    <label>Exclude patterns
+      <input type="text" name="exclude" size="30" placeholder="e.g. drafts/*, *.tmp.md">
+    </label>
+  </p>
+  <button type="submit">Add folder</button>
+</form>
+
+<p class="muted">Removing a folder deletes its documents, chunks, and vectors from the
+  index. The files themselves are never touched.</p>
+{% endblock %}

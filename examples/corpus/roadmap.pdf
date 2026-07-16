@@ -1,0 +1,90 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 593 >>
+stream
+BT
+/F1 12 Tf
+14 TL
+72 760 Td
+(Lumenmark Product Roadmap) Tj
+T*
+() Tj
+T*
+(This roadmap lists the planned Glowcast milestones for the year.) Tj
+T*
+(Dates are targets, not commitments.) Tj
+T*
+() Tj
+T*
+(First quarter milestone: Aurora private beta.) Tj
+T*
+(The Aurora release ships the rewritten broadcast engine to twenty) Tj
+T*
+(design partners. Beta feedback gates everything downstream.) Tj
+T*
+() Tj
+T*
+(Second quarter milestone: Aurora general availability.) Tj
+T*
+(Aurora reaches all subscription tiers, with the legacy engine kept) Tj
+T*
+(as an opt-out fallback for one more quarter.) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 319 >>
+stream
+BT
+/F1 12 Tf
+14 TL
+72 760 Td
+(Third quarter milestone: mobile viewer beta.) Tj
+T*
+(A read-only mobile viewer enters beta on iOS and Android.) Tj
+T*
+() Tj
+T*
+(Fourth quarter milestone: self-hosted preview.) Tj
+T*
+(A self-hosted preview build goes to Enterprise design partners,) Tj
+T*
+(closing the year's roadmap.) Tj
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+8 0 obj
+<< /Title (Lumenmark Product Roadmap) >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000253 00000 n 
+0000000897 00000 n 
+0000001023 00000 n 
+0000001393 00000 n 
+0000001463 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R /Info 8 0 R >>
+startxref
+1519
+%%EOF

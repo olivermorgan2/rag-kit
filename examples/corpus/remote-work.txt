@@ -1,0 +1,25 @@
+Lumenmark Remote Work Handbook
+
+Lumenmark Systems is a remote-first company. You may work from anywhere in a
+country where we have a legal entity, provided you maintain at least four
+hours of timezone overlap with your team's core window (14:00-18:00 UTC).
+Teams agree on their overlap window each quarter; if a move would reduce your
+timezone overlap below four hours, clear it with your manager first.
+
+Communication defaults to asynchronous. Write decisions down, prefer the wiki
+over meetings, and record any meeting that produces a decision. Asynchronous
+communication is what lets colleagues in distant timezones participate as
+equals.
+
+Coworking: employees who prefer not to work from home can use a coworking
+space. Lumenmark pays a coworking stipend of 250 EUR per month, claimed
+monthly. The coworking stipend covers desk rental only, not travel to the
+space.
+
+Home office: every remote employee receives a one-time 600 EUR ergonomic
+budget for a proper chair, desk, or monitor arm. An ergonomic setup is not a
+luxury; back pain is the most common long-term complaint among remote workers.
+The ergonomic budget renews every three years.
+
+Equipment remains the property of Lumenmark Systems and must be returned when
+you leave the company.

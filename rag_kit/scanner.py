@@ -109,13 +109,18 @@ def scan_roots(roots: list[dict], settings: Settings) -> list[ScannedFile]:
                 try:
                     stat = path.stat()
                 except OSError:
-                    continue  # vanished or unreadable between listing and stat
+                    continue  # vanished between listing and stat
                 if stat.st_size > max_bytes:
                     continue
 
                 real = path.resolve()
                 if real in seen:
                     continue
+
+                try:
+                    file_hash = hash_file(path)
+                except OSError:
+                    continue  # vanished or unreadable between stat and hashing
                 seen.add(real)
 
                 results.append(
@@ -125,7 +130,7 @@ def scan_roots(roots: list[dict], settings: Settings) -> list[ScannedFile]:
                         file_type=file_type,
                         size=stat.st_size,
                         modified_at=stat.st_mtime,
-                        file_hash=hash_file(path),
+                        file_hash=file_hash,
                     )
                 )
 

@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% block title %}Index · rag-kit{% endblock %}
+{% block content %}
+<h1>Index</h1>
+
+<div id="job-status" class="card" data-status="{{ job.status }}">
+  {% if job.status == "running" %}
+    <strong>Indexing…</strong>
+    <span id="job-progress">{{ job.done }}/{{ job.total }} {{ job.phase }}
+      <code>{{ job.path }}</code></span>
+  {% elif job.status == "completed" %}
+    <strong>Last job completed</strong> at {{ job.finished_at | ts }}.
+    {% if job.counts %}
+      <span class="muted">
+        new {{ job.counts.new }} · modified {{ job.counts.modified }} ·
+        deleted {{ job.counts.deleted }} · failed {{ job.counts.failed }} ·
+        skipped {{ job.counts.skipped }} · chunks {{ job.counts.chunks }} ·
+        tokens {{ job.counts.actual_tokens }}
+      </span>
+    {% endif %}
+  {% elif job.status == "failed" %}
+    <strong>Last job failed:</strong> <span class="error">{{ job.error }}</span>
+  {% else %}
+    <span class="muted">No indexing job is running.</span>
+  {% endif %}
+</div>
+
+<h2>Plan preview</h2>
+{% if plan_error %}
+  <p class="error">Could not compute an indexing plan: {{ plan_error }}</p>
+{% elif plan %}
+  <table>
+    <tbody>
+      <tr><th>New files</th><td>{{ plan.new }}</td></tr>
+      <tr><th>Modified files</th><td>{{ plan.modified }}</td></tr>
+      <tr><th>Deleted files</th><td>{{ plan.deleted }}</td></tr>
+      <tr><th>Unchanged files</th><td>{{ plan.unchanged }}</td></tr>
+      <tr><th>Estimated tokens to embed</th><td>{{ plan.estimated_tokens }}</td></tr>
+      <tr>
+        <th>Estimated cost</th>
+        <td>${{ "%.4f" | format(plan.estimated_cost_usd) }}
+          {% if plan.estimated_cost_usd == 0 %}
+            <span class="muted">(free provider)</span>
+          {% endif %}
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="muted">Estimates are approximate (~4 characters per token, from file sizes).
+    Confirming below sends chunk text to the embedding endpoint shown in the footer.</p>
+
+  <form class="inline" method="post" action="/index/run">
+    <button type="submit" {% if job.status == "running" %}disabled{% endif %}>
+      Confirm and run (changed files only)
+    </button>
+  </form>
+  <form class="inline" method="post" action="/index/run">
+    <input type="hidden" name="full_rebuild" value="1">
+    <button type="submit" {% if job.status == "running" %}disabled{% endif %}
+            title="Re-parse, re-chunk, and re-embed every file">
+      Full rebuild
+    </button>
+  </form>
+{% else %}
+  <p class="muted">Plan preview is unavailable while a job is running.</p>
+{% endif %}
+
+<h2>Run history</h2>
+{% if runs %}
+  <div style="overflow-x: auto">
+    <table>
+      <thead>
+        <tr>
+          <th>Run</th><th>Started</th><th>Finished</th><th>Status</th>
+          <th>New</th><th>Modified</th><th>Deleted</th><th>Failed</th><th>Skipped</th>
+          <th>Est. tokens</th><th>Actual tokens</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in runs %}
+          <tr>
+            <td>{{ r.run_id }}</td>
+            <td>{{ r.started_at | ts }}</td>
+            <td>{{ r.finished_at | ts }}</td>
+            <td>{{ r.status }}</td>
+            <td>{{ r.counts.get("new", "—") }}</td>
+            <td>{{ r.counts.get("modified", "—") }}</td>
+            <td>{{ r.counts.get("deleted", "—") }}</td>
+            <td>{{ r.counts.get("failed", "—") }}</td>
+            <td>{{ r.counts.get("skipped", "—") }}</td>
+            <td>{{ r.estimated_tokens }}</td>
+            <td>{{ r.actual_tokens if r.actual_tokens is not none else "—" }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% else %}
+  <p class="muted">No indexing runs yet.</p>
+{% endif %}
+
+<h2>Parse failures</h2>
+{% if failures %}
+  <table>
+    <thead><tr><th>File</th><th>Error</th></tr></thead>
+    <tbody>
+      {% for f in failures %}
+        <tr><td><code>{{ f.path }}</code></td><td>{{ f.parse_error }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% else %}
+  <p class="muted">No files failed to parse.</p>
+{% endif %}
+
+<h2>Delete collection</h2>
+<p class="muted">Removes every indexed document, chunk, vector, run record, and the
+  collection fingerprint. Watched folders stay registered and source files are never
+  touched; run an index afterwards to rebuild from scratch.</p>
+<form class="inline" method="post" action="/collection/delete"
+      onsubmit="return confirm('Delete the entire collection? All indexed data is removed (source files are not touched).');">
+  <button type="submit" {% if job.status == "running" %}disabled{% endif %}>
+    Delete collection
+  </button>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  // Minimal, dependency-free progress poller: while a job is running, refresh
+  // the status line from /index/status; when it finishes, reload the page so
+  // the plan preview and run history update.
+  (function () {
+    var box = document.getElementById("job-status");
+    if (!box || box.dataset.status !== "running") return;
+    function poll() {
+      fetch("/index/status")
+        .then(function (r) { return r.json(); })
+        .then(function (s) {
+          if (s.status === "running") {
+            var line = document.getElementById("job-progress");
+            if (line) {
+              line.textContent = s.done + "/" + s.total + " " + (s.phase || "") +
+                " " + (s.path || "");
+            }
+            setTimeout(poll, 1000);
+          } else {
+            location.reload();
+          }
+        })
+        .catch(function () { setTimeout(poll, 2000); });
+    }
+    setTimeout(poll, 1000);
+  })();
+</script>
+{% endblock %}

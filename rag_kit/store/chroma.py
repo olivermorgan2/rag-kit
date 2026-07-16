@@ -75,3 +75,16 @@ class ChromaVectorStore:
     def count(self) -> int:
         """Number of stored vectors (handy for the UI and tests)."""
         return self._collection.count()
+
+    def reset(self) -> None:
+        """Drop and recreate the collection, discarding every stored vector.
+
+        Used for incompatible full rebuilds (a Chroma collection's dimension is
+        pinned at first insert) and for the delete-collection operation (FR-10).
+        """
+        name = self._collection.name
+        self._client.delete_collection(name)
+        self._collection = self._client.get_or_create_collection(
+            name=name,
+            metadata={"hnsw:space": "cosine"},
+        )

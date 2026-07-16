@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}rag-kit{% endblock %}</title>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, sans-serif;
+      line-height: 1.5; display: flex; flex-direction: column; min-height: 100vh;
+    }
+    nav {
+      display: flex; gap: 1.25rem; align-items: baseline;
+      padding: 0.75rem 1.25rem; border-bottom: 1px solid #8884;
+    }
+    nav .brand { font-weight: 700; margin-right: 0.5rem; }
+    nav a { text-decoration: none; }
+    main { flex: 1; max-width: 60rem; width: 100%; margin: 0 auto; padding: 1.25rem; }
+    h1 { font-size: 1.35rem; }
+    h2 { font-size: 1.1rem; margin-top: 2rem; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid #8883; }
+    input[type=text], select { padding: 0.35rem 0.5rem; }
+    button { padding: 0.35rem 0.75rem; cursor: pointer; }
+    .badge {
+      display: inline-block; font-size: 0.72rem; padding: 0.05rem 0.45rem;
+      border-radius: 0.6rem; border: 1px solid #8886; margin-right: 0.25rem;
+    }
+    .badge-vector { background: #3b82f622; }
+    .badge-keyword { background: #10b98122; }
+    .muted { opacity: 0.65; font-size: 0.85rem; }
+    .error { color: #b91c1c; border: 1px solid #b91c1c66; padding: 0.5rem 0.75rem; }
+    .card { border: 1px solid #8884; border-radius: 0.4rem; padding: 0.75rem 1rem; margin: 0.75rem 0; }
+    footer.privacy {
+      border-top: 1px solid #8884; padding: 0.75rem 1.25rem;
+      font-size: 0.8rem; opacity: 0.8;
+    }
+    form.inline { display: inline; }
+    code { font-size: 0.85em; word-break: break-all; }
+    details > pre { white-space: pre-wrap; border-left: 3px solid #8886; padding-left: 0.75rem; }
+  </style>
+</head>
+<body>
+  <nav>
+    <span class="brand">rag-kit</span>
+    <a href="/">Search</a>
+    <a href="/folders">Folders</a>
+    <a href="/index">Index</a>
+  </nav>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="privacy">
+    <strong>Privacy:</strong> your files, parsed text, and indexes stay on this machine.
+    {% if settings.embedding_provider == "openai_compatible" %}
+      Extracted chunk text and search queries are sent to the configured embedding endpoint:
+      <code>{{ settings.embedding_provider }}</code> ·
+      <code>{{ settings.embedding_model }}</code> ·
+      <code>{{ settings.embedding_base_url }}</code>.
+      Provider settings live in <code>config.yaml</code> / <code>.env</code>.
+    {% else %}
+      The embedding provider is <code>{{ settings.embedding_provider }}</code>
+      (<code>{{ settings.embedding_model if settings.embedding_provider != "fake" else "deterministic test embedder" }}</code>)
+      — embeddings are computed locally and nothing leaves this machine.
+    {% endif %}
+  </footer>
+  {% block scripts %}{% endblock %}
+</body>
+</html>
