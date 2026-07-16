@@ -17,8 +17,8 @@ from mcp.server.fastmcp import FastMCP
 
 from rag_kit.chunkers import get_chunker
 from rag_kit.collections import CollectionError, CollectionStore
-from rag_kit.embeddings import get_provider
-from rag_kit.indexer import IncompatibleCollectionError, Indexer
+from rag_kit.embeddings import EmbeddingError, get_provider
+from rag_kit.indexer import IncompatibleCollectionError, Indexer, JobAlreadyRunningError
 from rag_kit.store.chroma import ChromaVectorStore
 from rag_kit.store.sqlite import SqliteRegistry
 
@@ -168,15 +168,31 @@ def create_collection(
 
 
 def _services(settings):
-    """Build the full pipeline for one collection (mirrors web.app wiring)."""
+    """Build the full pipeline for one collection (mirrors web.app wiring).
+
+    Closes the registry if any later construction step fails; user-correctable
+    problems (e.g. a missing API key) surface as CollectionError.
+    """
     registry = SqliteRegistry(settings.data_dir / "registry.db")
-    vectors = ChromaVectorStore(settings.data_dir / "chroma")
-    embedder = get_provider(settings)
-    chunker = get_chunker(
-        settings.chunking_strategy, settings.chunk_target_tokens,
-        settings.chunk_overlap_tokens, embedder=embedder,
-    )
-    return registry, vectors, embedder, Indexer(settings, registry, vectors, embedder, chunker)
+    try:
+        vectors = ChromaVectorStore(settings.data_dir / "chroma")
+        embedder = get_provider(settings)
+        chunker = get_chunker(
+            settings.chunking_strategy, settings.chunk_target_tokens,
+            settings.chunk_overlap_tokens, embedder=embedder,
+        )
+        indexer = Indexer(settings, registry, vectors, embedder, chunker)
+    except ValueError as exc:
+        registry.close()
+        hint = (
+            " For a keyless, fully local option, use the 'local' embedding model."
+            if "API key" in str(exc) else ""
+        )
+        raise CollectionError(f"{exc}{hint}") from exc
+    except Exception:
+        registry.close()
+        raise
+    return registry, vectors, embedder, indexer
 
 
 def index_collection(name: str, full_rebuild: bool = False) -> dict:
@@ -194,6 +210,8 @@ def index_collection(name: str, full_rebuild: bool = False) -> dict:
             f"{exc} Re-run with full_rebuild=true to rebuild this collection, or create a "
             "sibling collection to keep the existing index."
         ) from exc
+    except (EmbeddingError, JobAlreadyRunningError) as exc:
+        raise CollectionError(str(exc)) from exc
     finally:
         registry.close()
     return {"counts": counts}

@@ -6,6 +6,7 @@ import pytest
 
 from rag_kit import mcp_server
 from rag_kit.collections import CollectionError
+from rag_kit.indexer import JobAlreadyRunningError
 
 
 @pytest.fixture()
@@ -131,3 +132,22 @@ def test_index_collection_fingerprint_mismatch_is_actionable(home, corpus):
 def test_index_unknown_collection(home):
     with pytest.raises(CollectionError, match="Unknown collection"):
         mcp_server.index_collection("nope")
+
+
+def test_index_collection_missing_api_key_raises_collection_error(home, corpus, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("RAGKIT_API_KEY", raising=False)
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="openai/text-embedding-3-small")
+    with pytest.raises(CollectionError, match="API key"):
+        mcp_server.index_collection("book")
+
+
+def test_index_collection_wraps_job_already_running(home, corpus):
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake")
+    from unittest.mock import patch
+    with patch.object(mcp_server.Indexer, "run",
+                      side_effect=JobAlreadyRunningError("an indexing job is already running")):
+        with pytest.raises(CollectionError, match="already running"):
+            mcp_server.index_collection("book")
