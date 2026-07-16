@@ -19,6 +19,7 @@ from rag_kit.chunkers import get_chunker
 from rag_kit.collections import CollectionError, CollectionStore
 from rag_kit.embeddings import EmbeddingError, get_provider
 from rag_kit.indexer import IncompatibleCollectionError, Indexer, JobAlreadyRunningError
+from rag_kit.search import hybrid_search
 from rag_kit.store.chroma import ChromaVectorStore
 from rag_kit.store.sqlite import SqliteRegistry
 
@@ -57,6 +58,7 @@ CURATED_MODELS = [
 ]
 
 _DEFAULT_PRICE_PER_MTOK = 0.02
+_SNIPPET_CHARS = 400
 
 mcp = FastMCP("rag-kit")
 
@@ -217,10 +219,64 @@ def index_collection(name: str, full_rebuild: bool = False) -> dict:
     return {"counts": counts}
 
 
+def search(collection: str, query: str, top_k: int | None = None) -> dict:
+    """Hybrid (vector + keyword) search over a collection.
+
+    Results carry full provenance: path, title, heading, offsets, and whether
+    each hit matched semantically, by keyword, or both.
+    """
+    store = _store()
+    settings = store.settings_for(collection)
+    if top_k is not None:
+        settings = settings.model_copy(update={"top_k": top_k})
+    registry, vectors, embedder, _indexer = _services(settings)
+    try:
+        hits = hybrid_search(query, settings, registry, vectors, embedder)
+        rows = {r["chunk_id"]: r for r in registry.get_chunks([h.chunk_id for h in hits])}
+    finally:
+        registry.close()
+    results = []
+    for rank, h in enumerate(hits, start=1):
+        row = rows.get(h.chunk_id, {})
+        results.append({
+            "rank": rank,
+            "score": round(h.score, 4),
+            "matched_by": sorted(h.matched_by),
+            "path": h.path,
+            "title": h.title,
+            "heading": h.heading,
+            "snippet": h.text[:_SNIPPET_CHARS],
+            "text": h.text,
+            "chunk_index": row.get("chunk_index"),
+            "page": row.get("page"),
+            "start_offset": row.get("start_offset"),
+            "end_offset": row.get("end_offset"),
+            "token_count": row.get("token_count"),
+        })
+    return {"results": results, "collection": collection, "query": query}
+
+
+def delete_collection(name: str) -> dict:
+    """Delete a collection's index and registry entry. Source files are untouched."""
+    record = _store().delete(name)
+    return {
+        "deleted": name,
+        "removed_index_dir": record["data_dir"],
+        "note": "Watched source files were not touched.",
+    }
+
+
 def main() -> None:
     for fn in _TOOLS:
         mcp.tool()(fn)
     mcp.run()
 
 
-_TOOLS = [list_models, list_collections, create_collection, index_collection]
+_TOOLS = [
+    list_models,
+    list_collections,
+    create_collection,
+    index_collection,
+    search,
+    delete_collection,
+]

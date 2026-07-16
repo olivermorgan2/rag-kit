@@ -151,3 +151,48 @@ def test_index_collection_wraps_job_already_running(home, corpus):
                       side_effect=JobAlreadyRunningError("an indexing job is already running")):
         with pytest.raises(CollectionError, match="already running"):
             mcp_server.index_collection("book")
+
+
+def test_search_returns_provenance(home, corpus):
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake", chunking="structure")
+    mcp_server.index_collection("book")
+    out = mcp_server.search("book", "stop the line defect jidoka")
+    assert out["results"], "expected at least one hit"
+    top = out["results"][0]
+    assert top["path"].endswith("ch1.md")
+    assert top["heading"] == "Jidoka"
+    assert set(top) >= {"rank", "score", "matched_by", "path", "title", "heading",
+                        "snippet", "text", "chunk_index", "start_offset", "end_offset",
+                        "token_count"}
+
+
+def test_search_respects_top_k(home, corpus):
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake")
+    mcp_server.index_collection("book")
+    out = mcp_server.search("book", "improvement", top_k=1)
+    assert len(out["results"]) <= 1
+
+
+def test_sibling_collections_with_different_configs_coexist(home, corpus):
+    for name, chunking in [("book-sentence", "sentence"), ("book-structure", "structure")]:
+        mcp_server.create_collection(name=name, folders=[str(corpus)], scope="global",
+                                     model="fake", chunking=chunking)
+        mcp_server.index_collection(name)
+    listed = mcp_server.list_collections()
+    assert [c["name"] for c in listed["collections"]] == ["book-sentence", "book-structure"]
+    assert all(c["doc_count"] == 2 for c in listed["collections"])
+    assert mcp_server.search("book-structure", "kaizen improvement")["results"]
+    assert mcp_server.search("book-sentence", "kaizen improvement")["results"]
+
+
+def test_delete_collection_removes_index_not_sources(home, corpus):
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake")
+    mcp_server.index_collection("book")
+    out = mcp_server.delete_collection("book")
+    assert out["deleted"] == "book"
+    assert not (corpus / ".rag-kit" / "book").exists()
+    assert (corpus / "ch1.md").exists()
+    assert mcp_server.list_collections()["collections"] == []
