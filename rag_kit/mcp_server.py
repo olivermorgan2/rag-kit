@@ -15,8 +15,11 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
+from rag_kit.chunkers import get_chunker
 from rag_kit.collections import CollectionError, CollectionStore
-from rag_kit.indexer import Indexer
+from rag_kit.embeddings import get_provider
+from rag_kit.indexer import IncompatibleCollectionError, Indexer
+from rag_kit.store.chroma import ChromaVectorStore
 from rag_kit.store.sqlite import SqliteRegistry
 
 #: Curated OpenRouter models (plus the offline option). Prices are USD/MTok;
@@ -164,10 +167,42 @@ def create_collection(
     }
 
 
+def _services(settings):
+    """Build the full pipeline for one collection (mirrors web.app wiring)."""
+    registry = SqliteRegistry(settings.data_dir / "registry.db")
+    vectors = ChromaVectorStore(settings.data_dir / "chroma")
+    embedder = get_provider(settings)
+    chunker = get_chunker(
+        settings.chunking_strategy, settings.chunk_target_tokens,
+        settings.chunk_overlap_tokens, embedder=embedder,
+    )
+    return registry, vectors, embedder, Indexer(settings, registry, vectors, embedder, chunker)
+
+
+def index_collection(name: str, full_rebuild: bool = False) -> dict:
+    """Run the index for a collection (parse -> chunk -> embed -> store).
+
+    Incremental by default: unchanged files are skipped, deleted files removed.
+    full_rebuild re-embeds everything (required after a config change).
+    """
+    settings = _store().settings_for(name)
+    registry, _vectors, _embedder, indexer = _services(settings)
+    try:
+        counts = indexer.run(full_rebuild=full_rebuild)
+    except IncompatibleCollectionError as exc:
+        raise CollectionError(
+            f"{exc} Re-run with full_rebuild=true to rebuild this collection, or create a "
+            "sibling collection to keep the existing index."
+        ) from exc
+    finally:
+        registry.close()
+    return {"counts": counts}
+
+
 def main() -> None:
     for fn in _TOOLS:
         mcp.tool()(fn)
     mcp.run()
 
 
-_TOOLS = [list_models, list_collections, create_collection]
+_TOOLS = [list_models, list_collections, create_collection, index_collection]

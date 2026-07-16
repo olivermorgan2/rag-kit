@@ -90,3 +90,44 @@ def test_create_collection_rolls_back_on_plan_failure(home, corpus, monkeypatch)
     out = mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
                                        model="fake")
     assert out["collection"]["name"] == "book"
+
+
+def test_index_collection_builds_index(home, corpus):
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake", chunking="structure")
+    out = mcp_server.index_collection("book")
+    assert out["counts"]["new"] == 2
+    assert out["counts"]["failed"] == 0
+    assert out["counts"]["chunks"] > 0
+    listed = mcp_server.list_collections()
+    assert listed["collections"][0]["doc_count"] == 2
+    assert listed["collections"][0]["last_indexed"] is not None
+
+
+def test_index_collection_incremental_noop(home, corpus):
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake")
+    mcp_server.index_collection("book")
+    out = mcp_server.index_collection("book")
+    assert out["counts"]["new"] == 0
+    assert out["counts"]["skipped"] == 2
+
+
+def test_index_collection_fingerprint_mismatch_is_actionable(home, corpus):
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake", chunking="sentence")
+    mcp_server.index_collection("book")
+    # Simulate a hand-edited registry record changing the chunking strategy.
+    store = mcp_server._store()
+    records = store._read()
+    records["book"]["chunking_strategy"] = "token"
+    store._write(records)
+    with pytest.raises(CollectionError, match="full_rebuild"):
+        mcp_server.index_collection("book")
+    out = mcp_server.index_collection("book", full_rebuild=True)  # recovery path
+    assert out["counts"]["failed"] == 0
+
+
+def test_index_unknown_collection(home):
+    with pytest.raises(CollectionError, match="Unknown collection"):
+        mcp_server.index_collection("nope")
