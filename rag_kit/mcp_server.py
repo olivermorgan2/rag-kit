@@ -16,6 +16,7 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 
 from rag_kit.collections import CollectionStore
+from rag_kit.indexer import Indexer
 from rag_kit.store.sqlite import SqliteRegistry
 
 #: Curated OpenRouter models (plus the offline option). Prices are USD/MTok;
@@ -103,10 +104,65 @@ def list_collections() -> dict:
     return {"collections": collections, "pruned": pruned}
 
 
+def create_collection(
+    name: str,
+    folders: list[str],
+    scope: str = "local",
+    model: str = "openai/text-embedding-3-small",
+    chunking: str = "sentence",
+    target_tokens: int = 800,
+    include: str = "",
+    exclude: str = "",
+) -> dict:
+    """Register a named collection and return its index plan + cost estimate.
+
+    Embeds NOTHING — call index_collection to build the index. scope='local'
+    stores the index inside the folder (.rag-kit/<name>); 'global' stores it
+    under the rag-kit home. include/exclude are comma-separated glob patterns
+    applied to every folder.
+    """
+    provider, model_id, price = _provider_for_model(model)
+    folder_specs = [
+        {"path": str(Path(f).expanduser().resolve()), "include": include, "exclude": exclude}
+        for f in folders
+    ]
+    store = _store()
+    record = store.create(
+        name=name, folders=folder_specs, scope=scope, embedding_provider=provider,
+        embedding_model=model_id, embedding_price_per_mtok=price,
+        chunking_strategy=chunking, chunk_target_tokens=target_tokens,
+    )
+    settings = store.settings_for(name)
+    registry = SqliteRegistry(settings.data_dir / "registry.db")
+    try:
+        for f in folder_specs:
+            registry.add_watched_folder(f["path"], f["include"], f["exclude"])
+        # plan() reads only settings + registry + the scanner, so the heavy
+        # services (vectors, embedder, chunker) are not built here.
+        plan = Indexer(settings, registry, None, None, None).plan()
+    finally:
+        registry.close()
+    return {
+        "collection": record,
+        "plan": {
+            "new": len(plan.new),
+            "modified": len(plan.modified),
+            "deleted": len(plan.deleted),
+            "unchanged": len(plan.unchanged),
+            "estimated_tokens": plan.estimated_tokens,
+            "estimated_cost_usd": round(plan.estimated_cost_usd, 6),
+        },
+        "next_step": (
+            "Nothing has been embedded yet. Confirm the cost with the user, then call "
+            "index_collection to build the index."
+        ),
+    }
+
+
 def main() -> None:
     for fn in _TOOLS:
         mcp.tool()(fn)
     mcp.run()
 
 
-_TOOLS = [list_models, list_collections]
+_TOOLS = [list_models, list_collections, create_collection]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from rag_kit import mcp_server
+from rag_kit.collections import CollectionError
 
 
 @pytest.fixture()
@@ -49,3 +50,27 @@ def test_provider_for_model_mapping():
     # Unknown IDs pass through with the default price.
     provider, model, price = mcp_server._provider_for_model("someorg/new-embedder")
     assert (provider, model, price) == ("openai_compatible", "someorg/new-embedder", 0.02)
+
+
+def test_create_collection_registers_and_plans_without_embedding(home, corpus):
+    out = mcp_server.create_collection(
+        name="book", folders=[str(corpus)], scope="local", model="fake",
+        chunking="structure",
+    )
+    assert out["collection"]["name"] == "book"
+    assert out["collection"]["data_dir"] == str(corpus / ".rag-kit" / "book")
+    assert out["plan"]["new"] == 2
+    assert out["plan"]["estimated_tokens"] > 0
+    assert out["plan"]["estimated_cost_usd"] == 0.0  # fake provider is free
+    assert "index_collection" in out["next_step"]
+    # Nothing embedded yet: no run recorded.
+    listed = mcp_server.list_collections()
+    assert listed["collections"][0]["doc_count"] == 0
+    assert listed["collections"][0]["last_indexed"] is None
+
+
+def test_create_collection_rejects_missing_folder(home, tmp_path):
+    with pytest.raises(CollectionError, match="Not a directory"):
+        mcp_server.create_collection(
+            name="book", folders=[str(tmp_path / "nope")], scope="global", model="fake",
+        )
