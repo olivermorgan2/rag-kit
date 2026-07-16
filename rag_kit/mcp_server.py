@@ -15,7 +15,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from rag_kit.collections import CollectionStore
+from rag_kit.collections import CollectionError, CollectionStore
 from rag_kit.indexer import Indexer
 from rag_kit.store.sqlite import SqliteRegistry
 
@@ -140,6 +140,11 @@ def create_collection(
         # plan() reads only settings + registry + the scanner, so the heavy
         # services (vectors, embedder, chunker) are not built here.
         plan = Indexer(settings, registry, None, None, None).plan()
+    except Exception as exc:
+        store.delete(name)
+        raise CollectionError(
+            f"Failed to plan collection {name!r} ({exc}); the registration was rolled back."
+        ) from exc
     finally:
         registry.close()
     return {

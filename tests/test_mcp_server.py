@@ -74,3 +74,19 @@ def test_create_collection_rejects_missing_folder(home, tmp_path):
         mcp_server.create_collection(
             name="book", folders=[str(tmp_path / "nope")], scope="global", model="fake",
         )
+
+
+def test_create_collection_rolls_back_on_plan_failure(home, corpus, monkeypatch):
+    def boom(self, full_rebuild=False):
+        raise OSError("disk exploded")
+
+    # Use a separate monkeypatch context for the plan mock to avoid undoing RAGKIT_HOME
+    from unittest.mock import patch
+    with patch.object(mcp_server.Indexer, "plan", boom):
+        with pytest.raises(CollectionError, match="rolled back"):
+            mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                         model="fake")
+    assert mcp_server.list_collections()["collections"] == []
+    out = mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                       model="fake")
+    assert out["collection"]["name"] == "book"
