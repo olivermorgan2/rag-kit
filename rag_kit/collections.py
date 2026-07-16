@@ -81,6 +81,10 @@ class CollectionStore:
                 "Use scope='global' to watch several folders."
             )
         for f in folders:
+            if not isinstance(f, dict) or "path" not in f:
+                raise CollectionError(
+                    f"Each folder must be a dict with a 'path' key (got {f!r})."
+                )
             if not Path(f["path"]).is_dir():
                 raise CollectionError(f"Not a directory: {f['path']}")
         records = self._read()
