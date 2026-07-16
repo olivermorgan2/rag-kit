@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 from rag_kit import mcp_server
 from rag_kit.collections import CollectionError
+from rag_kit.embeddings import EmbeddingError
 from rag_kit.indexer import JobAlreadyRunningError
 
 
@@ -196,3 +199,12 @@ def test_delete_collection_removes_index_not_sources(home, corpus):
     assert not (corpus / ".rag-kit" / "book").exists()
     assert (corpus / "ch1.md").exists()
     assert mcp_server.list_collections()["collections"] == []
+
+
+def test_search_wraps_embedding_error(home, corpus):
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake")
+    mcp_server.index_collection("book")
+    with patch.object(mcp_server, "hybrid_search", side_effect=EmbeddingError("bad key")):
+        with pytest.raises(CollectionError, match="bad key"):
+            mcp_server.search("book", "anything")

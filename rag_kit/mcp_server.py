@@ -233,6 +233,8 @@ def search(collection: str, query: str, top_k: int | None = None) -> dict:
     try:
         hits = hybrid_search(query, settings, registry, vectors, embedder)
         rows = {r["chunk_id"]: r for r in registry.get_chunks([h.chunk_id for h in hits])}
+    except EmbeddingError as exc:
+        raise CollectionError(str(exc)) from exc
     finally:
         registry.close()
     results = []
