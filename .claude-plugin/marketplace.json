@@ -1,0 +1,11 @@
+{
+  "name": "rag-kit",
+  "owner": { "name": "Oliver Morgan" },
+  "plugins": [
+    {
+      "name": "rag-kit",
+      "source": "./claude-plugin",
+      "description": "Local-document RAG: create, index, and search named collections of your folders from Claude."
+    }
+  ]
+}

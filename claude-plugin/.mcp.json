@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "rag-kit": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "rag-kit[mcp] @ git+https://github.com/olivermorgan2/rag-kit",
+        "rag-kit-mcp"
+      ]
+    }
+  }
+}
