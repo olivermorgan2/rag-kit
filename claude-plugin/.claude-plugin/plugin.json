@@ -1,0 +1,6 @@
+{
+  "name": "rag-kit",
+  "description": "Local-document RAG: index folders into named collections (global or per-folder, any OpenRouter embedding model or fully local) and run hybrid semantic + keyword search with provenance.",
+  "version": "0.1.0",
+  "author": { "name": "Oliver Morgan" }
+}

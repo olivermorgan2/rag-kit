@@ -63,6 +63,26 @@ Then open <http://127.0.0.1:8642> and:
 Re-running an index is incremental: unchanged files are skipped, and files deleted from disk
 are removed from the index.
 
+## Use from Claude (plugin)
+
+rag-kit ships as a Claude Code plugin: a skill that walks you through setup plus an
+MCP server exposing collections as tools (`create_collection`, `index_collection`,
+`search`, ...). One install works in every project — no cloning:
+
+    /plugin marketplace add olivermorgan2/rag-kit
+    /plugin install rag-kit@rag-kit
+
+Requires [`uv`](https://docs.astral.sh/uv/) (the MCP server is fetched and run via
+`uvx`). Set `OPENROUTER_API_KEY` in your environment, or choose the fully local
+embedding model during setup. Collections can be **global** (`~/.rag-kit/`) or
+**local** to a folder (`<folder>/.rag-kit/`), and each collection picks its own
+embedding model and chunking strategy — so you can index many folders, or the same
+folder several ways, side by side.
+
+Note: the indexing lock is per-process. Two Claude windows indexing the *same*
+collection simultaneously are not blocked across processes — the result is wasted
+embedding spend rather than corruption, but avoid it.
+
 ## Configuration
 
 Configuration layers, lowest to highest precedence: built-in defaults → `config.yaml` →
