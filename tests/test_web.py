@@ -580,9 +580,9 @@ def test_chat_client_disconnect_does_not_persist_assistant(tmp_path: Path) -> No
         chunk_target_tokens=800,
         chunk_overlap_tokens=0,
     )
-    slow_chat = _SlowFakeChat(
-        ["alpha beta gamma delta epsilon zeta eta theta"], delay=0.3
-    )
+    slow_chat_response = "alpha beta gamma delta epsilon zeta eta theta"
+    slow_chat_delay = 0.3
+    slow_chat = _SlowFakeChat([slow_chat_response], delay=slow_chat_delay)
     app = create_app(settings, chat_provider=slow_chat)
     _index_docs(app, tmp_path)
 
@@ -624,8 +624,10 @@ def test_chat_client_disconnect_does_not_persist_assistant(tmp_path: Path) -> No
             # cancelled by Starlette on the next yield (the next delta).
 
         # Give the server a moment to process the disconnect and (crucially)
-        # NOT persist anything.
-        time.sleep(0.5)
+        # NOT persist anything. The wait must be longer than the full fake
+        # stream so a run-to-completion-then-persist violation would be caught.
+        total_stream_s = len(slow_chat_response.split()) * slow_chat_delay
+        time.sleep(total_stream_s + 2.0)  # comfortably longer than the full stream
 
         conversations = app.state.ragkit.registry.list_conversations()
         assert len(conversations) == 1, "a conversation was created for the user's message"
