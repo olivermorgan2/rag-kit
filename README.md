@@ -9,7 +9,9 @@ rag-kit is a **reference implementation, not a packaged app**: you clone it, con
 run it, or fork it as a well-structured starting point for your own RAG system. The pipeline is
 explicit, hand-written Python — no LlamaIndex, no LangChain — so it can be read end to end.
 
-<!-- TODO: screenshots of the Search and Index views go here once the UI is finalized. -->
+| Search — hybrid results with provenance | Index — plan preview with cost estimate |
+|---|---|
+| ![Search view: ranked results with keyword/vector match badges, source path, section heading, and score](docs/images/search.png) | ![Index view: plan preview showing new/modified/deleted counts, estimated tokens and cost, and run controls](docs/images/index.png) |
 
 ## The privacy boundary
 
