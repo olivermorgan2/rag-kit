@@ -38,6 +38,8 @@ def hybrid_search(
     embedder: EmbeddingProvider,
     source_root: str | None = None,
     file_type: str | None = None,
+    modified_after: float | None = None,
+    modified_before: float | None = None,
 ) -> list[SearchResult]:
     """Run hybrid (vector + keyword) search and return fused, enriched results.
 
@@ -53,6 +55,13 @@ def hybrid_search(
         where["source_root"] = source_root
     if file_type is not None:
         where["file_type"] = file_type
+    modified_where: dict[str, float] = {}
+    if modified_after is not None:
+        modified_where["$gte"] = modified_after
+    if modified_before is not None:
+        modified_where["$lt"] = modified_before
+    if modified_where:
+        where["modified_at"] = modified_where
     query_vector = embedder.embed_query(query)
     vector_hits = vectors.query(query_vector, fetch_k, where=where or None)
 
@@ -66,6 +75,7 @@ def hybrid_search(
             for row in rows
             if (source_root is None or row["source_root"] == source_root)
             and (file_type is None or row["file_type"] == file_type)
+            and _matches_modified_range(row["modified_at"], modified_after, modified_before)
         }
         keyword_hits = [(cid, score) for cid, score in keyword_hits if cid in allowed]
 
@@ -111,3 +121,16 @@ def hybrid_search(
         for r in results:
             r.score = r.score / max_score if max_score > 0 else 1.0
     return results
+
+
+def _matches_modified_range(
+    modified_at: float | None,
+    modified_after: float | None,
+    modified_before: float | None,
+) -> bool:
+    if modified_at is None:
+        return modified_after is None and modified_before is None
+    return (
+        (modified_after is None or modified_at >= modified_after)
+        and (modified_before is None or modified_at < modified_before)
+    )

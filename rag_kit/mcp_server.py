@@ -11,6 +11,7 @@ home is ``$RAGKIT_HOME`` or ``~/.rag-kit``.
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
@@ -77,6 +78,15 @@ def _provider_for_model(model: str) -> tuple[str, str, float]:
         if entry["id"] == model:
             return "openai_compatible", model, entry["price_per_mtok"]
     return "openai_compatible", model, _DEFAULT_PRICE_PER_MTOK
+
+
+def _parse_date_param(value: str, name: str) -> float | None:
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").timestamp()
+    except ValueError as exc:
+        raise CollectionError(f"Invalid {name} date value: {value!r}") from exc
 
 
 def list_models() -> dict:
@@ -219,7 +229,13 @@ def index_collection(name: str, full_rebuild: bool = False) -> dict:
     return {"counts": counts}
 
 
-def search(collection: str, query: str, top_k: int | None = None) -> dict:
+def search(
+    collection: str,
+    query: str,
+    top_k: int | None = None,
+    modified_after: str = "",
+    modified_before: str = "",
+) -> dict:
     """Hybrid (vector + keyword) search over a collection.
 
     Results carry full provenance: path, title, heading, offsets, and whether
@@ -227,13 +243,23 @@ def search(collection: str, query: str, top_k: int | None = None) -> dict:
     """
     if top_k is not None and top_k < 1:
         raise CollectionError(f"top_k must be >= 1 (got {top_k}).")
+    modified_after_ts = _parse_date_param(modified_after, "modified_after")
+    modified_before_ts = _parse_date_param(modified_before, "modified_before")
     store = _store()
     settings = store.settings_for(collection)
     if top_k is not None:
         settings = settings.model_copy(update={"top_k": top_k})
     registry, vectors, embedder, _indexer = _services(settings)
     try:
-        hits = hybrid_search(query, settings, registry, vectors, embedder)
+        hits = hybrid_search(
+            query,
+            settings,
+            registry,
+            vectors,
+            embedder,
+            modified_after=modified_after_ts,
+            modified_before=modified_before_ts,
+        )
         rows = {r["chunk_id"]: r for r in registry.get_chunks([h.chunk_id for h in hits])}
     except EmbeddingError as exc:
         raise CollectionError(str(exc)) from exc

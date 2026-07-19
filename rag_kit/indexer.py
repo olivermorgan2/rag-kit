@@ -252,18 +252,25 @@ class Indexer:
         rebuild that is interrupted keeps failing this check on incremental
         re-runs instead of silently skipping files whose vectors were dropped.
         """
-        expected = self._expected_fingerprint()
-        stored = self.registry.get_collection_fingerprint()
-        if stored is not None and stored != expected:
+        message = self.compatibility_error()
+        if message is not None:
             if not full_rebuild:
-                raise IncompatibleCollectionError(
-                    "The embedding/chunking configuration has changed since this collection "
-                    f"was indexed (stored {stored}, current {expected}). A full rebuild is "
-                    "required: re-run with full_rebuild=True."
-                )
+                raise IncompatibleCollectionError(message)
             # Every stored vector is invalid under the new configuration, and Chroma
             # pins a collection's dimension at first insert, so start vectors fresh.
             self._reset_vectors()
+
+    def compatibility_error(self) -> str | None:
+        """Return a compatibility mismatch message without mutating the collection."""
+        expected = self._expected_fingerprint()
+        stored = self.registry.get_collection_fingerprint()
+        if stored is not None and stored != expected:
+            return (
+                "The embedding/chunking configuration has changed since this collection "
+                f"was indexed (stored {stored}, current {expected}). A full rebuild is "
+                "required: re-run with full_rebuild=True."
+            )
+        return None
 
     def _reset_vectors(self) -> None:
         """Drop and recreate the vector collection for an incompatible rebuild.
@@ -328,6 +335,7 @@ class Indexer:
                 "path": path,
                 "source_root": str(f.source_root),
                 "file_type": f.file_type,
+                "modified_at": f.modified_at,
             }
             for _ in new_chunk_ids
         ]

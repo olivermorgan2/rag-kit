@@ -11,6 +11,7 @@ import json
 import socket
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -111,6 +112,42 @@ def test_search_renders_results_end_to_end(web) -> None:
     # empty query renders the page without results
     resp = client.get("/")
     assert resp.status_code == 200
+
+
+def test_search_date_inputs_parse_and_persist(web, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, client, _ = web
+    captured: dict = {}
+
+    def fake_hybrid_search(*args, **kwargs):
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(webapp, "hybrid_search", fake_hybrid_search)
+
+    resp = client.get(
+        "/",
+        params={
+            "q": "apples",
+            "modified_after": "2026-01-15",
+            "modified_before": "2026-02-01",
+        },
+    )
+
+    assert resp.status_code == 200
+    assert 'name="modified_after" value="2026-01-15"' in resp.text
+    assert 'name="modified_before" value="2026-02-01"' in resp.text
+    assert captured["modified_after"] == datetime.strptime("2026-01-15", "%Y-%m-%d").timestamp()
+    assert captured["modified_before"] == datetime.strptime("2026-02-01", "%Y-%m-%d").timestamp()
+
+
+def test_search_date_invalid_shows_error_banner(web) -> None:
+    _, client, _ = web
+
+    resp = client.get("/", params={"q": "apples", "modified_after": "2026-99-99"})
+
+    assert resp.status_code == 200
+    assert "Search failed:" in resp.text
+    assert "does not match format" in resp.text
 
 
 # --------------------------------------------------------------------------- #
@@ -253,6 +290,40 @@ def test_index_failure_surfaces_in_status(web) -> None:
 
     resp = client.get("/index")
     assert "synthetic failure" in resp.text
+
+
+def test_chunking_strategy_settings_persist_and_show_incompatibility(web) -> None:
+    app, client, tmp_path = web
+    docs = make_docs(tmp_path)
+    add_folder(client, docs)
+    app.state.ragkit.indexer.run()
+
+    result: dict = {}
+
+    def post_settings() -> None:
+        result["resp"] = client.post(
+            "/index/settings",
+            data={"chunking_strategy": "token", "chunk_target_tokens": "512"},
+            follow_redirects=False,
+        )
+
+    thread = threading.Thread(target=post_settings, daemon=True)
+    thread.start()
+    thread.join(timeout=1.0)
+    assert not thread.is_alive(), "POST /index/settings deadlocked"
+
+    resp = result["resp"]
+    assert resp.status_code == 303
+    ragkit = app.state.ragkit
+    assert ragkit.registry.get_setting("chunking_strategy") == "token"
+    assert ragkit.registry.get_setting("chunk_target_tokens") == "512"
+    assert ragkit.settings.chunking_strategy == "token"
+    assert ragkit.settings.chunk_target_tokens == 512
+
+    resp = client.get("/index")
+    assert resp.status_code == 200
+    assert "The embedding/chunking configuration has changed" in resp.text
+    assert "Full rebuild" in resp.text
 
 
 # --------------------------------------------------------------------------- #
@@ -531,7 +602,10 @@ def test_chat_delete_404_for_unknown_id(chat) -> None:
 
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
+        try:
+            s.bind(("127.0.0.1", 0))
+        except PermissionError as exc:
+            pytest.skip(f"local socket bind is not permitted: {exc}")
         return s.getsockname()[1]
 
 

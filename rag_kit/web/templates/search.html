@@ -20,6 +20,10 @@
       <option value="{{ ft }}" {% if ft == file_type %}selected{% endif %}>{{ ft }}</option>
     {% endfor %}
   </select>
+  <input type="date" name="modified_after" value="{{ modified_after }}"
+         title="Modified on or after">
+  <input type="date" name="modified_before" value="{{ modified_before }}"
+         title="Modified before">
   <button type="submit">Search</button>
 </form>
 
