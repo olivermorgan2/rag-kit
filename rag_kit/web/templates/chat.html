@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% block title %}Chat · rag-kit{% endblock %}
+{% block content %}
+<div style="display: flex; gap: 1.5rem; align-items: flex-start;">
+  <aside style="width: 16rem; flex-shrink: 0;">
+    <h2>Conversations</h2>
+    {% if conversations %}
+      <ul style="list-style: none; padding: 0;">
+        {% for c in conversations %}
+          <li style="margin-bottom: 0.5rem; display: flex; align-items: baseline; gap: 0.5rem;">
+            <a href="/chat/{{ c.conversation_id }}"
+               {% if active and active.conversation_id == c.conversation_id %}style="font-weight: bold;"{% endif %}>
+              {{ c.title }}
+            </a>
+            <span class="muted">{{ c.updated_at | ts }}</span>
+            <form class="inline" method="post" action="/chat/{{ c.conversation_id }}/delete"
+                  onsubmit="return confirm('Delete this conversation?');">
+              <button type="submit" title="Delete conversation">×</button>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">No conversations yet.</p>
+    {% endif %}
+  </aside>
+
+  <section style="flex: 1;">
+    <h2>{% if active %}{{ active.title }}{% else %}New conversation{% endif %}</h2>
+    <div id="messages">
+      {% for m in messages %}
+        <div class="card message {{ m.role }}">
+          <div class="muted">{{ m.role }}{% if m.model %} · {{ m.model }}{% endif %}</div>
+          <div class="content">{{ m.content }}</div>
+          {% if m.role == "assistant" and m.citations %}
+            <div class="citations">
+              {% for c in m.citations %}
+                <details>
+                  <summary><span class="badge">[{{ c.rank }}]</span>
+                    <code>{{ c.path }}</code>
+                    {% if c.heading %}<span class="muted"> › {{ c.heading }}</span>{% endif %}
+                  </summary>
+                  <pre>citation_id: {{ c.chunk_id }}</pre>
+                </details>
+              {% endfor %}
+            </div>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+
+    <form id="composer" method="post" action="/chat/send">
+      <input type="hidden" name="conversation_id" value="{{ active.conversation_id if active else '' }}">
+      <input type="text" name="message" size="60" placeholder="Ask a question…" autocomplete="off" required>
+      <button type="submit">Send</button>
+    </form>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  // Plain JS, no build step, no external libraries. Submits the composer via
+  // fetch + SSE reader, appends delta text as it arrives, renders citations
+  // on the final event, and surfaces a Retry button on error.
+  (function () {
+    var form = document.getElementById("composer");
+    var messages = document.getElementById("messages");
+    var conversationIdInput = form.querySelector("input[name=conversation_id]");
+
+    function newMessage(role) {
+      var card = document.createElement("div");
+      card.className = "card message " + role;
+      var meta = document.createElement("div");
+      meta.className = "muted";
+      meta.textContent = role;
+      card.appendChild(meta);
+      var content = document.createElement("div");
+      content.className = "content";
+      card.appendChild(content);
+      var citations = document.createElement("div");
+      citations.className = "citations";
+      card.appendChild(citations);
+      messages.appendChild(card);
+      return { card: card, content: content, citations: citations };
+    }
+
+    function renderCitations(container, citations) {
+      if (!citations || !citations.length) return;
+      citations.forEach(function (c) {
+        var d = document.createElement("details");
+        var s = document.createElement("summary");
+        var badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = "[" + c.rank + "]";
+        s.appendChild(badge);
+        var path = document.createElement("code");
+        path.textContent = c.path;
+        s.appendChild(path);
+        if (c.heading) {
+          var h = document.createElement("span");
+          h.className = "muted";
+          h.textContent = " › " + c.heading;
+          s.appendChild(h);
+        }
+        d.appendChild(s);
+        var pre = document.createElement("pre");
+        pre.textContent = "chunk_id: " + c.chunk_id;
+        d.appendChild(pre);
+        container.appendChild(d);
+      });
+    }
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var formData = new FormData(form);
+      var message = formData.get("message");
+      if (!message) return;
+
+      // Append the user's message to the view immediately.
+      newMessage("user").content.textContent = message;
+      var assistant = newMessage("assistant");
+
+      // Reset the composer so the next question can be typed.
+      form.querySelector("input[name=message]").value = "";
+
+      fetch("/chat/send", { method: "POST", body: formData })
+        .then(function (response) {
+          if (!response.ok) {
+            throw new Error("HTTP " + response.status);
+          }
+          var reader = response.body.getReader();
+          var decoder = new TextDecoder();
+          var buffer = "";
+          function processChunk(chunk) {
+            buffer += chunk.value;
+            var parts = buffer.split("\n\n");
+            buffer = parts.pop(); // keep the last partial chunk
+            parts.forEach(function (part) {
+              if (!part.startsWith("data: ")) return;
+              var data = part.slice(6);
+              try {
+                var event = JSON.parse(data);
+              } catch (err) {
+                return;
+              }
+              if (event.delta) {
+                assistant.content.textContent += event.delta;
+              } else if (event.rewritten_query) {
+                // Optionally surfaced; here just noted in the assistant meta.
+                assistant.card.querySelector(".muted").textContent =
+                  "assistant · searched for: " + event.rewritten_query;
+              } else if (event.error) {
+                assistant.content.textContent = "Error: " + event.error;
+                var retry = document.createElement("button");
+                retry.textContent = "Retry";
+                retry.addEventListener("click", function () {
+                  var fd = new FormData();
+                  fd.set("conversation_id", conversationIdInput.value);
+                  fd.set("message", message);
+                  // Re-submit by re-dispatching.
+                  var evt = new SubmitEvent("submit", { bubbles: true, cancelable: true });
+                  // Put the message back in the composer and submit.
+                  form.querySelector("input[name=message]").value = message;
+                  form.dispatchEvent(evt);
+                });
+                assistant.card.appendChild(retry);
+              } else if (event.final) {
+                if (!assistant.content.textContent) {
+                  // No deltas arrived (e.g. empty stream); show the final content.
+                  assistant.content.textContent = event.content;
+                }
+                renderCitations(assistant.citations, event.citations);
+                // If a new conversation was created, update the URL and sidebar.
+                if (!conversationIdInput.value && event.content) {
+                  // The server created the conversation; we need its id. We
+                  // re-fetch /chat to refresh the sidebar and capture the new id.
+                  fetch("/chat").then(function () {
+                    // Reload to refresh the sidebar and the composer's hidden id.
+                    location.reload();
+                  });
+                }
+              }
+            });
+          }
+          function read() {
+            reader.read().then(function (result) {
+              if (result.done) return;
+              processChunk(result);
+              read();
+            });
+          }
+          read();
+        })
+        .catch(function (err) {
+          assistant.content.textContent = "Error: " + err.message;
+        });
+    });
+  })();
+</script>
+{% endblock %}

@@ -93,6 +93,28 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS conversations (
+    conversation_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    message_id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES conversations (conversation_id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    rewritten_query TEXT,
+    citations TEXT,
+    model TEXT,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    created_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages (conversation_id);
 """
 
 # FTS5 query operators that must not pass through as bare tokens.
@@ -479,3 +501,115 @@ class SqliteRegistry:
         with self._lock:
             rows = self._conn.execute(sql + " ORDER BY path", params).fetchall()
         return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------ #
+    # conversations & messages (chat persistence)
+    # ------------------------------------------------------------------ #
+
+    def create_conversation(self, title: str) -> str:
+        """Insert a new conversation row; returns the new conversation_id.
+
+        ``created_at`` and ``updated_at`` are both set to now; ``updated_at`` is
+        bumped by ``add_message`` on every assistant/user insert in the same
+        transaction as the message write.
+        """
+        conversation_id = uuid.uuid4().hex
+        now = time.time()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO conversations (conversation_id, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (conversation_id, title, now, now),
+            )
+        return conversation_id
+
+    def add_message(
+        self,
+        conversation_id: str,
+        role: str,
+        content: str,
+        *,
+        rewritten_query: str | None = None,
+        citations: list | None = None,
+        model: str | None = None,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
+    ) -> str:
+        """Insert one message row and bump the parent conversation's updated_at.
+
+        ``citations`` is JSON-encoded into the TEXT column (or NULL when None);
+        the bump and the insert land in the same transaction so a partially-
+        written turn never leaves the conversation row pointing at stale data.
+        """
+        message_id = uuid.uuid4().hex
+        now = time.time()
+        citations_json = json.dumps(citations) if citations is not None else None
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO messages (message_id, conversation_id, role, content, "
+                "rewritten_query, citations, model, prompt_tokens, completion_tokens, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    message_id,
+                    conversation_id,
+                    role,
+                    content,
+                    rewritten_query,
+                    citations_json,
+                    model,
+                    prompt_tokens,
+                    completion_tokens,
+                    now,
+                ),
+            )
+            self._conn.execute(
+                "UPDATE conversations SET updated_at = ? WHERE conversation_id = ?",
+                (now, conversation_id),
+            )
+        return message_id
+
+    def list_conversations(self) -> list[dict]:
+        """All conversations, most-recently-touched first (updated_at DESC)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT conversation_id, title, created_at, updated_at "
+                "FROM conversations ORDER BY updated_at DESC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_conversation(self, conversation_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT conversation_id, title, created_at, updated_at "
+                "FROM conversations WHERE conversation_id = ?",
+                (conversation_id,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_messages(self, conversation_id: str) -> list[dict]:
+        """All messages of one conversation, oldest first.
+
+        ``citations`` is decoded back into a Python list via ``json.loads``;
+        a NULL column (messages without citations) comes back as ``None``.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT message_id, conversation_id, role, content, rewritten_query, "
+                "citations, model, prompt_tokens, completion_tokens, created_at "
+                "FROM messages WHERE conversation_id = ? ORDER BY created_at ASC",
+                (conversation_id,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["citations"] = json.loads(d["citations"]) if d["citations"] else None
+            out.append(d)
+        return out
+
+    def delete_conversation(self, conversation_id: str) -> None:
+        """Delete a conversation; the ON DELETE CASCADE on messages rows handles
+        the dependent messages in the same transaction."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM conversations WHERE conversation_id = ?", (conversation_id,)
+            )

@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from rag_kit.chat import answer_turn, build_answer, condense_query, GROUNDING_SYSTEM_PROMPT
+from rag_kit.chat import (
+    answer_turn,
+    answer_turn_stream,
+    build_answer,
+    condense_query,
+    stream_answer,
+    GROUNDING_SYSTEM_PROMPT,
+)
 from rag_kit.config import Settings
 from rag_kit.embeddings.fake import FakeEmbeddings
 from rag_kit.llm import ChatResponse, FakeChat
@@ -305,3 +312,154 @@ class TestAnswerTurn:
         # And the response came from the second FakeChat pop.
         assert result["response"].content == "the new iphone has a 24 hour battery life."
         assert isinstance(result["citations"], list)
+
+
+# ---------------------------------------------------------------------------------
+# stream_answer / answer_turn_stream
+# ---------------------------------------------------------------------------------
+
+
+class TestStreamAnswer:
+    def test_stream_answer_event_order_deltas_then_final_with_citations(self):
+        chat = FakeChat(["the answer is forty-two."])
+        chunks = [
+            make_chunk(chunk_id="c1", path="/a.md", heading="A", text="alpha"),
+            make_chunk(chunk_id="c2", path="/b.md", heading=None, text="beta"),
+        ]
+        events = list(
+            stream_answer(chat, "query", [], chunks, "what is the answer?")
+        )
+        deltas = [e for e in events if "delta" in e]
+        finals = [e for e in events if e.get("final")]
+        # Deltas: one per word, each suffixed with a space.
+        assert "".join(d["delta"] for d in deltas).strip() == "the answer is forty-two."
+        assert len(finals) == 1
+        final = finals[0]
+        assert final["content"] == "the answer is forty-two."
+        assert final["model"] == "fake-chat"
+        # Citations enumerate the retrieved chunks in order with their fields.
+        assert final["citations"] == [
+            {"rank": 1, "chunk_id": "c1", "path": "/a.md", "heading": "A"},
+            {"rank": 2, "chunk_id": "c2", "path": "/b.md", "heading": None},
+        ]
+
+    def test_stream_answer_empty_chunks_yields_empty_citations(self):
+        chat = FakeChat(["I don't have enough information to answer."])
+        events = list(stream_answer(chat, "query", [], [], "what is x?"))
+        final = next(e for e in events if e.get("final"))
+        assert final["citations"] == []
+
+    def test_stream_answer_forwards_deltas_unchanged(self):
+        chat = FakeChat(["alpha beta"])
+        events = list(stream_answer(chat, "q", [], [make_chunk()], "msg"))
+        # Each delta event has exactly one key, "delta".
+        deltas = [e for e in events if "delta" in e]
+        assert all(set(e.keys()) == {"delta"} for e in deltas)
+        assert [d["delta"] for d in deltas] == ["alpha ", "beta "]
+
+
+class TestAnswerTurnStream:
+    def test_first_event_is_rewritten_query_then_deltas_then_final(
+        self, registry, vectors, embedder
+    ):
+        add_doc(
+            registry,
+            vectors,
+            embedder,
+            "/corpus/pets.md",
+            ["pets need regular grooming and care to stay healthy"],
+        )
+        # First turn (empty history) — condense_query short-circuits and
+        # returns the message verbatim, so FakeChat only needs the one
+        # build_answer response.
+        chat = FakeChat(["regular grooming keeps pets healthy."])
+        events = list(
+            answer_turn_stream(
+                chat,
+                make_settings(),
+                registry,
+                vectors,
+                embedder,
+                history=[],
+                message="how do I care for pets?",
+            )
+        )
+        # Event 1 is the rewritten-query event (no "delta" or "final" key).
+        assert "rewritten_query" in events[0]
+        assert events[0]["rewritten_query"] == "how do I care for pets?"
+        assert len(events[0]) == 1  # only the rewritten_query key
+        # Deltas come next.
+        deltas = [e for e in events[1:] if "delta" in e]
+        assert "".join(d["delta"] for d in deltas).strip() == "regular grooming keeps pets healthy."
+        # Exactly one final event, last in the stream.
+        finals = [e for e in events[1:] if e.get("final")]
+        assert len(finals) == 1
+        assert events[-1].get("final") is True
+        final = finals[0]
+        assert final["content"] == "regular grooming keeps pets healthy."
+        # Citations match the retrieved chunk(s).
+        assert len(final["citations"]) >= 1
+        assert final["citations"][0]["path"] == "/corpus/pets.md"
+        assert all(c["rank"] == i + 1 for i, c in enumerate(final["citations"]))
+        assert {"rank", "chunk_id", "path", "heading"} == set(final["citations"][0].keys())
+
+    def test_nonempty_history_uses_llm_for_condense_streaming(
+        self, registry, vectors, embedder
+    ):
+        """With history, condense_query calls the LLM; FakeChat must pop the
+        condense response first, then the streamed build_answer response."""
+        add_doc(
+            registry,
+            vectors,
+            embedder,
+            "/corpus/iphone.md",
+            ["the new iphone has a 24 hour battery life"],
+        )
+        chat = FakeChat(
+            [
+                "what is the iphone battery life?",  # condense output
+                "the new iphone has a 24 hour battery life.",  # streamed answer
+            ]
+        )
+        history = [
+            {"role": "user", "content": "tell me about the new iphone"},
+            {"role": "assistant", "content": "it was released last month"},
+        ]
+        events = list(
+            answer_turn_stream(
+                chat,
+                make_settings(),
+                registry,
+                vectors,
+                embedder,
+                history=history,
+                message="what about its battery?",
+            )
+        )
+        assert events[0]["rewritten_query"] == "what is the iphone battery life?"
+        # The streamed answer joins back to the second scripted response.
+        deltas = [e for e in events[1:] if "delta" in e]
+        assert (
+            "".join(d["delta"] for d in deltas).strip()
+            == "the new iphone has a 24 hour battery life."
+        )
+        assert events[-1].get("final") is True
+
+    def test_answer_turn_stream_is_a_generator(self, registry, vectors, embedder):
+        import types
+
+        chat = FakeChat(["x"])
+        gen = answer_turn_stream(
+            chat,
+            make_settings(),
+            registry,
+            vectors,
+            embedder,
+            history=[],
+            message="q",
+        )
+        # Must be a generator — the caller starts receiving events lazily, so
+        # nothing runs until the first next() (and the FakeChat queue is left
+        # untouched).
+        assert isinstance(gen, types.GeneratorType)
+        assert chat._responses == ["x"]  # not yet popped
