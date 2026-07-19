@@ -401,6 +401,25 @@ class SqliteRegistry:
             self._conn.execute("DELETE FROM index_runs")
 
     # ------------------------------------------------------------------ #
+    # settings
+    # ------------------------------------------------------------------ #
+
+    def get_setting(self, key: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM settings WHERE key = ?", (key,)
+            ).fetchone()
+        return row["value"] if row is not None else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+    # ------------------------------------------------------------------ #
     # keyword search
     # ------------------------------------------------------------------ #
 
@@ -469,7 +488,7 @@ class SqliteRegistry:
                 f"""
                 SELECT c.chunk_id, c.doc_id, c.chunk_index, c.heading, c.page, c.text,
                        c.start_offset, c.end_offset, c.token_count,
-                       d.path, d.title, d.source_root, d.file_type
+                       d.path, d.title, d.source_root, d.file_type, d.modified_at
                 FROM chunks c JOIN documents d ON d.doc_id = c.doc_id
                 WHERE c.chunk_id IN ({placeholders})
                 """,

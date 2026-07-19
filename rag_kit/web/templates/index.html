@@ -25,7 +25,26 @@
   {% endif %}
 </div>
 
+<h2>Chunking</h2>
+<form method="post" action="/index/settings">
+  <select name="chunking_strategy" title="Chunking strategy">
+    {% for strategy in ["sentence", "token", "semantic", "structure"] %}
+      <option value="{{ strategy }}" {% if strategy == chunking_strategy %}selected{% endif %}>
+        {{ strategy }}
+      </option>
+    {% endfor %}
+  </select>
+  <input type="number" name="chunk_target_tokens" value="{{ chunk_target_tokens }}"
+         min="1" title="Target tokens per chunk">
+  <button type="submit" {% if job.status == "running" %}disabled{% endif %}>
+    Save chunking settings
+  </button>
+</form>
+
 <h2>Plan preview</h2>
+{% if incompatible_reason %}
+  <p class="error">{{ incompatible_reason }}</p>
+{% endif %}
 {% if plan_error %}
   <p class="error">Could not compute an indexing plan: {{ plan_error }}</p>
 {% elif plan %}

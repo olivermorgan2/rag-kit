@@ -25,7 +25,7 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
-from rag_kit.chunkers import get_chunker
+from rag_kit.chunkers import STRATEGIES, get_chunker
 from rag_kit.chunkers.base import Chunker
 from rag_kit.chat import answer_turn_stream
 from rag_kit.config import Settings
@@ -69,6 +69,15 @@ class RagKitState:
         with self._lock:
             if self._registry is None:
                 self._registry = SqliteRegistry(self.settings.data_dir / "registry.db")
+                overrides: dict = {}
+                chunking_strategy = self._registry.get_setting("chunking_strategy")
+                chunk_target_tokens = self._registry.get_setting("chunk_target_tokens")
+                if chunking_strategy:
+                    overrides["chunking_strategy"] = chunking_strategy
+                if chunk_target_tokens:
+                    overrides["chunk_target_tokens"] = int(chunk_target_tokens)
+                if overrides:
+                    self.settings = self.settings.model_copy(update=overrides)
             return self._registry
 
     @property
@@ -117,6 +126,20 @@ class RagKitState:
                     api_key=self.settings.resolve_api_key(),
                 )
             return self._chat_provider
+
+    def apply_chunking_settings(self, strategy: str, target_tokens: int) -> None:
+        registry = self.registry
+        registry.set_setting("chunking_strategy", strategy)
+        registry.set_setting("chunk_target_tokens", str(target_tokens))
+        with self._lock:
+            self.settings = self.settings.model_copy(
+                update={
+                    "chunking_strategy": strategy,
+                    "chunk_target_tokens": target_tokens,
+                }
+            )
+            self._chunker = None
+            self._indexer = None
 
 
 class JobManager:
@@ -208,6 +231,12 @@ def _format_ts(value: float | None) -> str:
     return datetime.fromtimestamp(value).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _parse_date(value: str) -> float | None:
+    if not value:
+        return None
+    return datetime.strptime(value, "%Y-%m-%d").timestamp()
+
+
 def create_app(
     settings: Settings | None = None,
     chat_provider: ChatProvider | None = None,
@@ -238,7 +267,12 @@ def create_app(
 
     @app.get("/")
     async def search_page(
-        request: Request, q: str = "", source_root: str = "", file_type: str = ""
+        request: Request,
+        q: str = "",
+        source_root: str = "",
+        file_type: str = "",
+        modified_after: str = "",
+        modified_before: str = "",
     ):
         folders = state.registry.list_watched_folders()
         results: list[dict] = []
@@ -246,6 +280,8 @@ def create_app(
         query = q.strip()
         if query:
             try:
+                modified_after_ts = _parse_date(modified_after)
+                modified_before_ts = _parse_date(modified_before)
                 hits = hybrid_search(
                     query,
                     state.settings,
@@ -254,6 +290,8 @@ def create_app(
                     state.embedder,
                     source_root=source_root or None,
                     file_type=file_type or None,
+                    modified_after=modified_after_ts,
+                    modified_before=modified_before_ts,
                 )
                 rows = {
                     row["chunk_id"]: row
@@ -289,6 +327,8 @@ def create_app(
                 "q": q,
                 "source_root": source_root,
                 "file_type": file_type,
+                "modified_after": modified_after,
+                "modified_before": modified_before,
                 "folders": folders,
                 "file_types": sorted(SUPPORTED_TYPES),
                 "results": results,
@@ -481,9 +521,12 @@ def create_app(
         job = state.jobs.snapshot()
         plan_info: dict | None = None
         plan_error: str | None = None
+        incompatible_reason: str | None = None
         if job["status"] != "running":  # avoid scanning underneath an active job
             try:
-                plan = state.indexer.plan()
+                indexer = state.indexer
+                incompatible_reason = indexer.compatibility_error()
+                plan = indexer.plan()
                 plan_info = {
                     "new": len(plan.new),
                     "modified": len(plan.modified),
@@ -503,10 +546,26 @@ def create_app(
                 "job": job,
                 "plan": plan_info,
                 "plan_error": plan_error,
+                "incompatible_reason": incompatible_reason,
+                "chunking_strategy": state.settings.chunking_strategy,
+                "chunk_target_tokens": state.settings.chunk_target_tokens,
                 "runs": runs,
                 "failures": failures,
             },
         )
+
+    @app.post("/index/settings")
+    async def index_settings(
+        chunking_strategy: str = Form(...),
+        chunk_target_tokens: int = Form(...),
+    ):
+        if chunking_strategy not in STRATEGIES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown chunking strategy: {chunking_strategy!r}",
+            )
+        state.apply_chunking_settings(chunking_strategy, chunk_target_tokens)
+        return RedirectResponse("/index", status_code=303)
 
     @app.post("/index/run")
     async def index_run(full_rebuild: str = Form("")):

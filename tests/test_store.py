@@ -278,6 +278,14 @@ def test_collection_fingerprint(reg: SqliteRegistry) -> None:
     assert reg.get_collection_fingerprint()["model"] == "minilm"
 
 
+def test_settings_roundtrip(reg: SqliteRegistry) -> None:
+    assert reg.get_setting("chunking_strategy") is None
+    reg.set_setting("chunking_strategy", "sentence")
+    assert reg.get_setting("chunking_strategy") == "sentence"
+    reg.set_setting("chunking_strategy", "token")
+    assert reg.get_setting("chunking_strategy") == "token"
+
+
 def test_index_runs(reg: SqliteRegistry) -> None:
     run_id = reg.start_run(estimated_tokens=500)
     runs = reg.list_runs()

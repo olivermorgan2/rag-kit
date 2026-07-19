@@ -196,6 +196,9 @@ def test_fingerprint_mismatch_requires_full_rebuild(tmp_path: Path) -> None:
     idx2 = Indexer(
         idx.settings, idx.registry, idx.vectors, FakeEmbeddings(dimension=16), idx.chunker
     )
+    message = idx2.compatibility_error()
+    assert message is not None
+    assert "full rebuild" in message.lower()
     with pytest.raises(IncompatibleCollectionError, match="full rebuild"):
         idx2.run()
 
@@ -207,6 +210,15 @@ def test_fingerprint_mismatch_requires_full_rebuild(tmp_path: Path) -> None:
 
     # subsequent compatible run succeeds
     assert idx2.run()["skipped"] == 1
+    assert idx2.compatibility_error() is None
+
+
+def test_compatibility_error_is_none_before_indexing(tmp_path: Path) -> None:
+    docs = tmp_path / "docs"
+    write(docs / "doc.md", "Unindexed document about compatibility.")
+    idx = make_indexer(tmp_path, docs)
+
+    assert idx.compatibility_error() is None
 
 
 # --------------------------------------------------------------------------- #

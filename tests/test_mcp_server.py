@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+from datetime import datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -174,6 +177,36 @@ def test_search_respects_top_k(home, corpus):
     mcp_server.index_collection("book")
     out = mcp_server.search("book", "improvement", top_k=1)
     assert len(out["results"]) <= 1
+
+
+def test_search_date_filter_respects_modified_range(home, corpus):
+    ch1 = corpus / "ch1.md"
+    ch2 = corpus / "ch2.md"
+    ch1.write_text("# Old\n\ncommondate old document")
+    ch2.write_text("# New\n\ncommondate new document")
+    old_ts = datetime.strptime("2024-01-01", "%Y-%m-%d").timestamp()
+    new_ts = datetime.strptime("2026-01-01", "%Y-%m-%d").timestamp()
+    os.utime(ch1, (old_ts, old_ts))
+    os.utime(ch2, (new_ts, new_ts))
+
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake", chunking="structure")
+    mcp_server.index_collection("book")
+
+    after = mcp_server.search("book", "commondate", modified_after="2025-01-01")
+    before = mcp_server.search("book", "commondate", modified_before="2025-01-01")
+
+    assert [Path(r["path"]).name for r in after["results"]] == ["ch2.md"]
+    assert [Path(r["path"]).name for r in before["results"]] == ["ch1.md"]
+
+
+def test_search_date_rejects_malformed_value(home, corpus):
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake")
+    mcp_server.index_collection("book")
+
+    with pytest.raises(CollectionError, match="modified_after.*not-a-date"):
+        mcp_server.search("book", "anything", modified_after="not-a-date")
 
 
 def test_sibling_collections_with_different_configs_coexist(home, corpus):

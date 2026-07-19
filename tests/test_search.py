@@ -49,6 +49,7 @@ def add_doc(
     file_type: str = "md",
     title: str | None = None,
     embed: bool = True,
+    modified_at: float = 1000.0,
 ) -> tuple[str, list[str]]:
     """Write a document + chunks to the registry (and optionally the vector store)."""
     f = ScannedFile(
@@ -56,7 +57,7 @@ def add_doc(
         source_root=Path(source_root),
         file_type=file_type,
         size=sum(len(t) for t in texts),
-        modified_at=1000.0,
+        modified_at=modified_at,
         file_hash="hash-" + path,
     )
     chunks = [
@@ -66,7 +67,13 @@ def add_doc(
     chunk_ids = registry.get_chunk_ids(doc_id)
     if embed:
         metas = [
-            {"doc_id": doc_id, "source_root": source_root, "file_type": file_type} for _ in texts
+            {
+                "doc_id": doc_id,
+                "source_root": source_root,
+                "file_type": file_type,
+                "modified_at": modified_at,
+            }
+            for _ in texts
         ]
         vectors.add(chunk_ids, embedder.embed_texts(texts), metas)
     return doc_id, chunk_ids
@@ -186,6 +193,80 @@ def test_filters_restrict_by_source_root_and_file_type(registry, vectors, embedd
         file_type="txt",
     )
     assert both == []
+
+
+def test_date_filter_pushes_down_to_vector_leg(registry, vectors, embedder):
+    add_doc(
+        registry,
+        vectors,
+        embedder,
+        "/corpus/old.md",
+        ["pets need regular grooming and care"],
+        modified_at=1000.0,
+    )
+    add_doc(
+        registry,
+        vectors,
+        embedder,
+        "/corpus/new.md",
+        ["pets need regular grooming and care"],
+        modified_at=2000.0,
+    )
+
+    results = hybrid_search(
+        "feline pets grooming",
+        make_settings(),
+        registry,
+        vectors,
+        embedder,
+        modified_after=1500.0,
+    )
+
+    assert paths(results) == ["/corpus/new.md"]
+    assert results[0].matched_by == {"vector"}
+
+
+def test_date_filter_applies_to_keyword_leg(registry, vectors, embedder):
+    add_doc(
+        registry,
+        vectors,
+        embedder,
+        "/corpus/old-keyword.md",
+        ["datekeyword appears only in sqlite old"],
+        embed=False,
+        modified_at=1000.0,
+    )
+    add_doc(
+        registry,
+        vectors,
+        embedder,
+        "/corpus/new-keyword.md",
+        ["datekeyword appears only in sqlite new"],
+        embed=False,
+        modified_at=2000.0,
+    )
+
+    after = hybrid_search(
+        "datekeyword",
+        make_settings(),
+        registry,
+        vectors,
+        embedder,
+        modified_after=1500.0,
+    )
+    before = hybrid_search(
+        "datekeyword",
+        make_settings(),
+        registry,
+        vectors,
+        embedder,
+        modified_before=1500.0,
+    )
+
+    assert paths(after) == ["/corpus/new-keyword.md"]
+    assert after[0].matched_by == {"keyword"}
+    assert paths(before) == ["/corpus/old-keyword.md"]
+    assert before[0].matched_by == {"keyword"}
 
 
 def test_context_budget_truncates_results(registry, vectors, embedder):
