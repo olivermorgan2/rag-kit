@@ -16,10 +16,13 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
+from rag_kit.chat import answer_turn
 from rag_kit.chunkers import get_chunker
 from rag_kit.collections import CollectionError, CollectionStore
 from rag_kit.embeddings import EmbeddingError, get_provider
 from rag_kit.indexer import IncompatibleCollectionError, Indexer, JobAlreadyRunningError
+from rag_kit.llm.base import ChatError
+from rag_kit.llm.openai_compatible import OpenAICompatibleChat
 from rag_kit.search import hybrid_search
 from rag_kit.store.chroma import ChromaVectorStore
 from rag_kit.store.sqlite import SqliteRegistry
@@ -286,6 +289,47 @@ def search(
     return {"results": results, "collection": collection, "query": query}
 
 
+def ask(collection: str, question: str) -> dict:
+    """Single-shot grounded QA over a collection.
+
+    Retrieves chunks for ``question`` via the existing hybrid search pipeline
+    (same as ``search``), then synthesizes a natural-language answer via the
+    configured chat model (``chat_base_url`` / ``chat_model`` settings). No
+    conversation state is held — each call is independent.
+    """
+    store = _store()
+    settings = store.settings_for(collection)
+    registry, vectors, embedder, _indexer = _services(settings)
+    try:
+        api_key = settings.resolve_api_key()
+        if not api_key:
+            raise CollectionError(
+                "The chat provider needs an API key, but none is configured. Set the "
+                "RAGKIT_API_KEY or OPENROUTER_API_KEY environment variable "
+                "(see .env.example)."
+            )
+        provider = OpenAICompatibleChat(
+            base_url=settings.chat_base_url,
+            model=settings.chat_model,
+            api_key=api_key,
+        )
+        result = answer_turn(
+            provider, settings, registry, vectors, embedder,
+            history=[], message=question,
+        )
+    except (EmbeddingError, ChatError) as exc:
+        raise CollectionError(str(exc)) from exc
+    finally:
+        registry.close()
+    return {
+        "answer": result["response"].content,
+        "citations": result["citations"],
+        "rewritten_query": result["rewritten_query"],
+        "collection": collection,
+        "question": question,
+    }
+
+
 def delete_collection(name: str) -> dict:
     """Delete a collection's index and registry entry. Source files are untouched."""
     record = _store().delete(name)
@@ -308,5 +352,6 @@ _TOOLS = [
     create_collection,
     index_collection,
     search,
+    ask,
     delete_collection,
 ]

@@ -69,7 +69,7 @@ are removed from the index.
 
 rag-kit ships as a Claude Code plugin: a skill that walks you through setup plus an
 MCP server exposing collections as tools (`create_collection`, `index_collection`,
-`search`, ...). One install works in every project — no cloning:
+`search`, `ask`, ...). One install works in every project — no cloning:
 
     /plugin marketplace add olivermorgan2/rag-kit
     /plugin install rag-kit@rag-kit
@@ -80,6 +80,12 @@ embedding model during setup. Collections can be **global** (`~/.rag-kit/`) or
 **local** to a folder (`<folder>/.rag-kit/`), and each collection picks its own
 embedding model and chunking strategy — so you can index many folders, or the same
 folder several ways, side by side.
+
+`search` returns raw ranked chunks with scores and provenance; `ask(collection,
+question)` additionally synthesizes a grounded natural-language answer from those
+chunks via the configured chat model (`chat_base_url` / `chat_model` settings, same
+OpenRouter-by-default pattern as embeddings), returning `{"answer": ..., "citations":
+[...]}` where citations reference the same chunk provenance `search` exposes.
 
 Note: the indexing lock is per-process. Two Claude windows indexing the *same*
 collection simultaneously are not blocked across processes — the result is wasted

@@ -73,14 +73,15 @@ Everything else (files, indexes, chat history) stays local.
 
 ### FR-15. MCP server
 
-- `python -m rag_kit.mcp` runs a stdio MCP server (FastMCP) exposing:
-  - `search(query, top_k?, source_root?, file_type?) -> results` — hybrid retrieval,
-    returning chunk text with path/heading/score provenance.
-  - `ask(question) -> {answer, citations}` — single-shot retrieve + synthesize
-    (no conversation state), same grounding rules as chat.
-  - `list_folders() -> watched folders and document counts`.
-- The MCP process reuses the same data directory and settings; it is read-only with
-  respect to the index (no indexing tools in v1.1).
+- `rag_kit/mcp_server.py` (already shipped pre-v1.1) runs a stdio MCP server
+  (FastMCP) exposing collection-scoped tools: `list_models`, `list_collections`,
+  `create_collection`, `index_collection`, `search`, and `delete_collection`.
+  `list_collections` returns watched folders and document counts per collection.
+- v1.1 adds `ask(collection, question) -> {answer, citations}` to that server:
+  single-shot retrieve + synthesize (no conversation state), same grounding
+  rules as chat.
+- The MCP process is read-only with respect to the index (no indexing tools
+  beyond `create_collection` / `index_collection` already present pre-v1.1).
 - README gains a section with example client config (Claude Code / claude.ai
   connector snippet).
 
@@ -150,5 +151,7 @@ New dependency: `mcp` (FastMCP). No other additions.
 
 ## Out of scope for v1.1
 
-Multi-corpus/collection switching, chat sharing/export, answer feedback signals,
-reranking, OCR, file watchers, Windows CI, non-OpenRouter-compatible chat providers.
+Multi-collection support is pre-existing infrastructure this document didn't
+originally account for (it predates v1.1); it is not new v1.1 scope. Chat
+sharing/export, answer feedback signals, reranking, OCR, file watchers,
+Windows CI, non-OpenRouter-compatible chat providers.
