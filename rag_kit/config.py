@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     embedding_batch_size: int = 64
     api_key: str = ""  # RAGKIT_API_KEY or OPENROUTER_API_KEY (see resolve_api_key)
 
+    # Chat (LLM) layer — same provider/model/base_url pattern as embeddings.
+    chat_base_url: str = "https://openrouter.ai/api/v1"
+    chat_model: str = "anthropic/claude-haiku-4.5"
+
     # Chunking
     chunking_strategy: str = "sentence"  # sentence | token | semantic | structure
     chunk_target_tokens: int = 800
