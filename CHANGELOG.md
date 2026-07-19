@@ -3,7 +3,7 @@
 All notable changes to rag-kit are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions follow semver.
 
-## [1.1.0]
+## [1.1.0] - 2026-07-19
 
 Grounded chat over the indexed corpus, a single-shot `ask` MCP tool, and
 search refinements. Backwards-compatible with v1.0.0 collections.
