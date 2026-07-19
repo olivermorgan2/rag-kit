@@ -45,6 +45,7 @@
 <body>
   <nav>
     <span class="brand">rag-kit</span>
+    <a href="/chat">Chat</a>
     <a href="/">Search</a>
     <a href="/folders">Folders</a>
     <a href="/index">Index</a>
@@ -65,6 +66,8 @@
       (<code>{{ settings.embedding_model if settings.embedding_provider != "fake" else "deterministic test embedder" }}</code>)
       — embeddings are computed locally and nothing leaves this machine.
     {% endif %}
+    In Chat, retrieved excerpt text and your conversation are sent to the chat endpoint:
+    <code>{{ settings.chat_base_url }}</code> · <code>{{ settings.chat_model }}</code>.
   </footer>
   {% block scripts %}{% endblock %}
 </body>

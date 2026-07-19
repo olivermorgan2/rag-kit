@@ -3,9 +3,17 @@
 Pure logic — no I/O beyond the injected :class:`ChatProvider` and the
 existing :func:`rag_kit.search.hybrid_search`. A later task wires these
 into a web route; this module is the reusable core.
+
+``build_answer`` / ``answer_turn`` are non-streaming and return a single
+:class:`ChatResponse` (or dict wrapping one). ``stream_answer`` /
+``answer_turn_stream`` are generator-based counterparts that forward
+``{"delta": ...}`` events as they arrive, then one final event with the
+full text, usage counts, and citations.
 """
 
 from __future__ import annotations
+
+from typing import Iterator
 
 from rag_kit.config import Settings
 from rag_kit.embeddings.base import EmbeddingProvider
@@ -46,6 +54,31 @@ def condense_query(provider: ChatProvider, history: list[dict], message: str) ->
     return response.content.strip()
 
 
+def _build_answer_messages(
+    history: list[dict], chunks: list[SearchResult], message: str
+) -> list[dict]:
+    """Shared prompt assembly for ``build_answer`` and ``stream_answer``.
+
+    The message list is: a system message with grounding instructions, a user
+    message enumerating the chunks as ``[1] <path> (<heading>): <text>`` (or a
+    note that no sources are available when ``chunks`` is empty), the caller-
+    supplied ``history``, and finally the user's ``message``.
+    """
+    sources_lines = [
+        f"[{i}] {chunk.path} ({chunk.heading or ''}): {chunk.text}"
+        for i, chunk in enumerate(chunks, start=1)
+    ]
+    sources_content = (
+        "\n".join(sources_lines) if sources_lines else "No sources available."
+    )
+    return [
+        {"role": "system", "content": GROUNDING_SYSTEM_PROMPT},
+        {"role": "user", "content": sources_content},
+        *history,
+        {"role": "user", "content": message},
+    ]
+
+
 def build_answer(
     provider: ChatProvider,
     query: str,
@@ -55,31 +88,47 @@ def build_answer(
 ) -> ChatResponse:
     """Build a grounded answer prompt and call the provider.
 
-    The message list is: a system message with grounding instructions, a user
-    message enumerating the chunks as ``[1] <path> (<heading>): <text>`` (or a
-    note that no sources are available when ``chunks`` is empty), the caller-
-    supplied ``history``, and finally the user's ``message``. The provider's
-    :class:`ChatResponse` is returned unchanged.
-
     ``query`` is the rewritten search query; it is accepted for traceability
     and forward-compatibility (later tasks may surface it in the UI or use it
     for prompt-level tuning) but is not part of the prompt itself: the LLM
     answers the user's actual ``message``.
+
+    The provider's :class:`ChatResponse` is returned unchanged.
     """
-    sources_lines = [
-        f"[{i}] {chunk.path} ({chunk.heading or ''}): {chunk.text}"
+    messages = _build_answer_messages(history, chunks, message)
+    return provider.complete(messages)
+
+
+def stream_answer(
+    provider: ChatProvider,
+    query: str,
+    history: list[dict],
+    chunks: list[SearchResult],
+    message: str,
+) -> Iterator[dict]:
+    """Streaming counterpart to :func:`build_answer`.
+
+    Forwards every ``{"delta": ...}`` event from the provider unchanged, and
+    when the provider emits its ``{"final": ...}`` event, adds a ``citations``
+    key (one ``{"rank", "chunk_id", "path", "heading"}`` per retrieved chunk,
+    in input order) before yielding it. ``query`` is accepted for parity with
+    ``build_answer`` (traceability) and is not part of the prompt.
+    """
+    messages = _build_answer_messages(history, chunks, message)
+    citations = [
+        {
+            "rank": i,
+            "chunk_id": chunk.chunk_id,
+            "path": chunk.path,
+            "heading": chunk.heading,
+        }
         for i, chunk in enumerate(chunks, start=1)
     ]
-    sources_content = (
-        "\n".join(sources_lines) if sources_lines else "No sources available."
-    )
-    messages = [
-        {"role": "system", "content": GROUNDING_SYSTEM_PROMPT},
-        {"role": "user", "content": sources_content},
-        *history,
-        {"role": "user", "content": message},
-    ]
-    return provider.complete(messages)
+    for event in provider.complete(messages, stream=True):
+        if event.get("final"):
+            yield {**event, "citations": citations}
+        else:
+            yield event
 
 
 def answer_turn(
@@ -114,3 +163,25 @@ def answer_turn(
         "response": chat_response,
         "citations": citations,
     }
+
+
+def answer_turn_stream(
+    provider: ChatProvider,
+    settings: Settings,
+    registry: Registry,
+    vectors: VectorStore,
+    embedder: EmbeddingProvider,
+    history: list[dict],
+    message: str,
+) -> Iterator[dict]:
+    """Streaming counterpart to :func:`answer_turn`.
+
+    Yields ``{"rewritten_query": str}`` first (so the UI can show
+    "searched for: ..." before the answer starts arriving), then forwards
+    every event from :func:`stream_answer` in order: delta events, then one
+    final event with citations.
+    """
+    rewritten_query = condense_query(provider, history, message)
+    yield {"rewritten_query": rewritten_query}
+    chunks = hybrid_search(rewritten_query, settings, registry, vectors, embedder)
+    yield from stream_answer(provider, rewritten_query, history, chunks, message)

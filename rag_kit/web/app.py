@@ -13,6 +13,7 @@ exposes their progress as JSON for the inline poller.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import threading
@@ -21,15 +22,18 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
 from rag_kit.chunkers import get_chunker
 from rag_kit.chunkers.base import Chunker
+from rag_kit.chat import answer_turn_stream
 from rag_kit.config import Settings
 from rag_kit.embeddings import get_provider
 from rag_kit.embeddings.base import EmbeddingProvider
 from rag_kit.indexer import Indexer, JobAlreadyRunningError, writer_lock
+from rag_kit.llm.base import ChatProvider
+from rag_kit.llm.openai_compatible import OpenAICompatibleChat
 from rag_kit.parsers import SUPPORTED_TYPES
 from rag_kit.search import hybrid_search
 from rag_kit.store.chroma import ChromaVectorStore
@@ -48,7 +52,7 @@ class RagKitState:
     key, or a Chroma collection existing yet.
     """
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, chat_provider: ChatProvider | None = None) -> None:
         self.settings = settings
         self.jobs = JobManager()
         self._lock = threading.Lock()
@@ -57,6 +61,8 @@ class RagKitState:
         self._embedder: EmbeddingProvider | None = None
         self._chunker: Chunker | None = None
         self._indexer: Indexer | None = None
+        # When provided, used directly; otherwise built lazily on first access.
+        self._chat_provider: ChatProvider | None = chat_provider
 
     @property
     def registry(self) -> SqliteRegistry:
@@ -100,6 +106,17 @@ class RagKitState:
             if self._indexer is None:
                 self._indexer = Indexer(self.settings, registry, vectors, embedder, chunker)
             return self._indexer
+
+    @property
+    def chat_provider(self) -> ChatProvider:
+        with self._lock:
+            if self._chat_provider is None:
+                self._chat_provider = OpenAICompatibleChat(
+                    base_url=self.settings.chat_base_url,
+                    model=self.settings.chat_model,
+                    api_key=self.settings.resolve_api_key(),
+                )
+            return self._chat_provider
 
 
 class JobManager:
@@ -191,11 +208,20 @@ def _format_ts(value: float | None) -> str:
     return datetime.fromtimestamp(value).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    """Build the rag-kit web application around a Settings instance."""
+def create_app(
+    settings: Settings | None = None,
+    chat_provider: ChatProvider | None = None,
+) -> FastAPI:
+    """Build the rag-kit web application around a Settings instance.
+
+    ``chat_provider`` (when passed) is used directly by ``RagKitState`` instead
+    of lazily building an ``OpenAICompatibleChat``; tests pass a ``FakeChat``
+    this way. Production callers (e.g. ``rag_kit.__main__``) need no change —
+    the parameter defaults to ``None`` and the provider is built on demand.
+    """
     settings = settings or Settings()
     app = FastAPI(title="rag-kit", docs_url=None, redoc_url=None)
-    state = RagKitState(settings)
+    state = RagKitState(settings, chat_provider=chat_provider)
     app.state.ragkit = state
 
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
@@ -295,6 +321,114 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         subprocess.Popen(cmd)
         referer = request.headers.get("referer") or "/"
         return RedirectResponse(referer, status_code=303)
+
+    # ------------------------------------------------------------------ #
+    # Chat (streaming, persisted)
+    # ------------------------------------------------------------------ #
+
+    @app.get("/chat")
+    async def chat_page(request: Request):
+        conversations = state.registry.list_conversations()
+        return templates.TemplateResponse(
+            request,
+            "chat.html",
+            {
+                "conversations": conversations,
+                "active": None,
+                "messages": [],
+            },
+        )
+
+    @app.get("/chat/{conversation_id}")
+    async def chat_conversation(request: Request, conversation_id: str):
+        conversation = state.registry.get_conversation(conversation_id)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+        conversations = state.registry.list_conversations()
+        messages = state.registry.list_messages(conversation_id)
+        return templates.TemplateResponse(
+            request,
+            "chat.html",
+            {
+                "conversations": conversations,
+                "active": conversation,
+                "messages": messages,
+            },
+        )
+
+    @app.post("/chat/send")
+    async def chat_send(message: str = Form(...), conversation_id: str = Form("")):
+        # Persist the user's message up front: a user message is never partial,
+        # so it must exist before streaming begins (and even if the stream
+        # never starts, the question itself is real).
+        if not conversation_id:
+            conversation_id = state.registry.create_conversation(title=message[:80])
+        state.registry.add_message(conversation_id, role="user", content=message)
+        # Build history from the conversation's prior messages, EXCLUDING the
+        # user message just persisted (it is passed separately as `message`).
+        # list_messages is oldest-first, so the last row is the one just added.
+        prior_rows = state.registry.list_messages(conversation_id)
+        history = [
+            {"role": row["role"], "content": row["content"]} for row in prior_rows[:-1]
+        ]
+
+        registry = state.registry
+        provider = state.chat_provider
+
+        def event_stream():
+            # On any error before the stream completes, emit one {"error": ...}
+            # SSE event and do NOT persist an assistant message — the turn is
+            # retryable from the client, and the user's question stays.
+            rewritten_query = None
+            final_event = None
+            try:
+                for event in answer_turn_stream(
+                    provider,
+                    state.settings,
+                    registry,
+                    state.vectors,
+                    state.embedder,
+                    history,
+                    message,
+                ):
+                    if "rewritten_query" in event:
+                        rewritten_query = event["rewritten_query"]
+                    if event.get("final"):
+                        final_event = event
+                    yield f"data: {json.dumps(event)}\n\n"
+            except Exception as exc:
+                # ChatError, hybrid_search failures, embedding failures — all
+                # become one SSE error event. GeneratorExit (a BaseException,
+                # not Exception) is NOT caught here: a client disconnect
+                # propagates and stops the generator cleanly without
+                # persisting a partial assistant row.
+                yield f"data: {json.dumps({'error': str(exc)})}\n\n"
+                return
+            # Persist the assistant message ONLY after the generator has
+            # finished producing the final event. If the client disconnects
+            # mid-stream, Starlette closes this generator at the last yield
+            # (GeneratorExit) and control never reaches here, so a partial
+            # assistant row is never written.
+            if final_event is not None:
+                registry.add_message(
+                    conversation_id,
+                    role="assistant",
+                    content=final_event["content"],
+                    rewritten_query=rewritten_query,
+                    citations=final_event.get("citations"),
+                    model=final_event.get("model"),
+                    prompt_tokens=final_event.get("prompt_tokens"),
+                    completion_tokens=final_event.get("completion_tokens"),
+                )
+
+        return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+    @app.post("/chat/{conversation_id}/delete")
+    async def chat_delete(conversation_id: str):
+        if state.registry.get_conversation(conversation_id) is None:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+        state.registry.delete_conversation(conversation_id)
+        return RedirectResponse("/chat", status_code=303)
 
     # ------------------------------------------------------------------ #
     # Folders (FR-1)

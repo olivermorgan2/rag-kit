@@ -434,3 +434,108 @@ def test_concurrent_writes_from_two_threads_stay_consistent(reg: SqliteRegistry)
         assert len(reg.get_chunks(chunk_ids)) == 2
     hits = reg.keyword_search("three", n * 2)
     assert len(hits) == len(reg.list_documents())
+
+
+# --------------------------------------------------------------------- #
+# conversations & messages (chat persistence)
+# --------------------------------------------------------------------- #
+
+
+def test_conversation_create_and_get(reg: SqliteRegistry) -> None:
+    cid = reg.create_conversation(title="first turn")
+    got = reg.get_conversation(cid)
+    assert got is not None
+    assert got["conversation_id"] == cid
+    assert got["title"] == "first turn"
+    assert got["created_at"] == got["updated_at"]
+    # Unknown id returns None.
+    assert reg.get_conversation("does-not-exist") is None
+
+
+def test_conversation_list_orders_by_updated_at_desc(reg: SqliteRegistry) -> None:
+    c1 = reg.create_conversation(title="older")
+    c2 = reg.create_conversation(title="newer")
+    # Add a message to c1 so its updated_at advances past c2's.
+    reg.add_message(c1, role="user", content="hello")
+    convs = reg.list_conversations()
+    # c1 was touched more recently (bumped by add_message) -> first.
+    assert convs[0]["conversation_id"] == c1
+    assert convs[1]["conversation_id"] == c2
+    # Add a message to c2 so it becomes the most recent.
+    reg.add_message(c2, role="user", content="hi again")
+    convs = reg.list_conversations()
+    assert convs[0]["conversation_id"] == c2
+    assert convs[1]["conversation_id"] == c1
+
+
+def test_conversation_add_message_bumps_updated_at(reg: SqliteRegistry) -> None:
+    cid = reg.create_conversation(title="bump test")
+    before = reg.get_conversation(cid)["updated_at"]
+    # Ensure time advances (created_at == updated_at at creation).
+    import time as _time
+
+    _time.sleep(0.01)
+    reg.add_message(cid, role="user", content="hello")
+    after = reg.get_conversation(cid)["updated_at"]
+    assert after > before
+
+
+def test_conversation_list_messages_ordering_and_citations_roundtrip(reg: SqliteRegistry) -> None:
+    cid = reg.create_conversation(title="roundtrip")
+    m1 = reg.add_message(cid, role="user", content="question")
+    reg.add_message(
+        cid,
+        role="assistant",
+        content="answer",
+        rewritten_query="rewritten",
+        citations=[
+            {"rank": 1, "chunk_id": "c1", "path": "/a.md", "heading": "A"},
+            {"rank": 2, "chunk_id": "c2", "path": "/b.md", "heading": None},
+        ],
+        model="fake-chat",
+        prompt_tokens=5,
+        completion_tokens=2,
+    )
+    msgs = reg.list_messages(cid)
+    assert [m["message_id"] for m in msgs] == [m1, msgs[1]["message_id"]]
+    # Ordering: oldest first (by created_at ASC).
+    assert msgs[0]["role"] == "user"
+    assert msgs[0]["content"] == "question"
+    assert msgs[0]["rewritten_query"] is None
+    assert msgs[0]["citations"] is None  # user message has no citations
+    assert msgs[0]["model"] is None
+
+    assert msgs[1]["role"] == "assistant"
+    assert msgs[1]["content"] == "answer"
+    assert msgs[1]["rewritten_query"] == "rewritten"
+    assert msgs[1]["model"] == "fake-chat"
+    assert msgs[1]["prompt_tokens"] == 5
+    assert msgs[1]["completion_tokens"] == 2
+    # citations JSON round-trips through a Python list, preserving types.
+    citations = msgs[1]["citations"]
+    assert isinstance(citations, list)
+    assert len(citations) == 2
+    assert citations[0] == {
+        "rank": 1,
+        "chunk_id": "c1",
+        "path": "/a.md",
+        "heading": "A",
+    }
+    assert citations[1]["heading"] is None
+
+
+def test_conversation_delete_cascades_to_messages(reg: SqliteRegistry) -> None:
+    cid = reg.create_conversation(title="to delete")
+    reg.add_message(cid, role="user", content="one")
+    reg.add_message(cid, role="assistant", content="two")
+    assert len(reg.list_messages(cid)) == 2
+    reg.delete_conversation(cid)
+    assert reg.get_conversation(cid) is None
+    # The messages are gone too (ON DELETE CASCADE).
+    assert reg.list_messages(cid) == []
+
+
+def test_conversation_delete_unknown_is_a_noop(reg: SqliteRegistry) -> None:
+    # No exception, no row to delete.
+    reg.delete_conversation("never-existed")
+    assert reg.list_conversations() == []

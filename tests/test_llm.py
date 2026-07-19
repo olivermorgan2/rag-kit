@@ -48,9 +48,42 @@ class TestFakeChat:
         with pytest.raises(ChatError, match="no scripted response"):
             chat.complete([{"role": "user", "content": "q2"}])
 
-    def test_streaming_raises_not_implemented(self):
-        with pytest.raises(NotImplementedError):
-            FakeChat(["x"]).complete([{"role": "user", "content": "q"}], stream=True)
+    def test_streaming_yields_deltas_then_final_event(self):
+        chat = FakeChat(["the quick brown fox"])
+        events = list(
+            chat.complete(
+                [
+                    {"role": "system", "content": "be brief"},
+                    {"role": "user", "content": "say a sentence"},
+                ],
+                stream=True,
+            )
+        )
+        deltas = [e for e in events if "delta" in e]
+        finals = [e for e in events if e.get("final")]
+        # One delta per word, each suffixed with a space.
+        assert [d["delta"] for d in deltas] == ["the ", "quick ", "brown ", "fox "]
+        assert len(finals) == 1
+        final = finals[0]
+        assert final["content"] == "the quick brown fox"
+        assert final["model"] == "fake-chat"
+        # prompt_tokens = total words across input messages (2 + 3 = 5)
+        assert final["prompt_tokens"] == 5
+        # completion_tokens = word count of the scripted response (4)
+        assert final["completion_tokens"] == 4
+
+    def test_streaming_exhausted_queue_raises_chat_error(self):
+        chat = FakeChat([])
+        with pytest.raises(ChatError, match="no scripted response"):
+            list(chat.complete([{"role": "user", "content": "q"}], stream=True))
+
+    def test_streaming_generator_can_be_closed_early(self):
+        chat = FakeChat(["one two three four five"])
+        gen = chat.complete([{"role": "user", "content": "q"}], stream=True)
+        first = next(gen)
+        assert "delta" in first
+        # Closing mid-stream must not raise.
+        gen.close()
 
     def test_empty_response_list_is_exhausted_immediately(self):
         chat = FakeChat([])
@@ -200,11 +233,6 @@ class TestOpenAICompatibleChat:
         with pytest.raises(ChatError, match="could not parse"):
             chat.complete([{"role": "user", "content": "hi"}])
 
-    def test_streaming_raises_not_implemented(self):
-        chat, _ = make_chat(ok_response)
-        with pytest.raises(NotImplementedError):
-            chat.complete([{"role": "user", "content": "hi"}], stream=True)
-
     def test_no_api_key_omits_authorization_header(self):
         seen: dict = {}
 
@@ -225,3 +253,177 @@ class TestOpenAICompatibleChat:
         chat, _ = make_chat(handler, api_key="")
         chat.complete([{"role": "user", "content": "hi"}])
         assert seen["auth"] is None
+
+
+# ---------------------------------------------------------------------------------
+# OpenAICompatibleChat — streaming
+# ---------------------------------------------------------------------------------
+
+
+def sse_body(chunks: list[bytes], *, done: bool = True) -> bytes:
+    """Build a fake SSE response body from a list of pre-encoded `data: ...` bytes."""
+    body = b""
+    for c in chunks:
+        body += c + b"\n\n"
+    if done:
+        body += b"data: [DONE]\n\n"
+    return body
+
+
+def stream_handler(request: httpx.Request) -> httpx.Response:
+    """A MockTransport handler that returns a fake SSE streaming response.
+
+    Asserts the request payload enabled streaming and usage streaming.
+    """
+    payload = json.loads(request.content)
+    assert payload["stream"] is True
+    assert payload["stream_options"] == {"include_usage": True}
+    assert payload["model"] == "test/model"
+    body = sse_body(
+        [
+            b'data: {"choices":[{"delta":{"content":"Hello"}}]}',
+            b'data: {"choices":[{"delta":{"content":" world"}}]}',
+            b'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}',
+        ]
+    )
+    return httpx.Response(200, content=body)
+
+
+class TestOpenAICompatibleChatStreaming:
+    def test_streaming_yields_deltas_then_final_with_usage(self):
+        chat, _ = make_chat(stream_handler)
+        events = list(chat.complete([{"role": "user", "content": "hi"}], stream=True))
+
+        deltas = [e for e in events if "delta" in e]
+        finals = [e for e in events if e.get("final")]
+        assert [d["delta"] for d in deltas] == ["Hello", " world"]
+        assert len(finals) == 1
+        final = finals[0]
+        assert final["content"] == "Hello world"
+        assert final["prompt_tokens"] == 5
+        assert final["completion_tokens"] == 2
+        assert final["model"] == "test/model"
+
+    def test_streaming_returns_generator_not_list(self):
+        chat, _ = make_chat(stream_handler)
+        result = chat.complete([{"role": "user", "content": "hi"}], stream=True)
+        # Generator — has __next__ but not __iter__ as a list would.
+        import types
+
+        assert isinstance(result, types.GeneratorType)
+
+    def test_streaming_falls_back_to_word_count_when_no_usage_chunk(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = sse_body(
+                [
+                    b'data: {"choices":[{"delta":{"content":"alpha beta"}}]}',
+                    b'data: {"choices":[{"delta":{"content":" gamma"}}]}',
+                ]
+            )
+            return httpx.Response(200, content=body)
+
+        chat, _ = make_chat(handler)
+        events = list(chat.complete([{"role": "user", "content": "hi"}], stream=True))
+        finals = [e for e in events if e.get("final")]
+        assert len(finals) == 1
+        final = finals[0]
+        assert final["content"] == "alpha beta gamma"
+        assert final["prompt_tokens"] == 0  # no usage chunk -> 0 estimate
+        assert final["completion_tokens"] == 3  # word count of full text
+
+    def test_streaming_handles_blank_keepalive_and_unknown_lines(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            # Include a keep-alive blank line and a non-`data:` line.
+            return httpx.Response(
+                200,
+                content=(
+                    b'data: {"choices":[{"delta":{"content":"x"}}]}\n\n'
+                    b"\n"  # keep-alive
+                    b": comment line\n\n"  # SSE comment, ignored
+                    b'data: {"choices":[{"delta":{"content":"y"}}]}\n\n'
+                    b"data: [DONE]\n\n"
+                ),
+            )
+
+        chat, _ = make_chat(handler)
+        events = list(chat.complete([{"role": "user", "content": "q"}], stream=True))
+        deltas = [e["delta"] for e in events if "delta" in e]
+        assert deltas == ["x", "y"]
+        assert events[-1].get("final") is True
+        assert events[-1]["content"] == "xy"
+
+    def test_streaming_retries_429_on_initial_request_then_succeeds(self):
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(429, headers={"Retry-After": "2"})
+            return stream_handler(request)
+
+        chat, sleeps = make_chat(handler)
+        events = list(chat.complete([{"role": "user", "content": "hi"}], stream=True))
+        assert calls["n"] == 2
+        assert sleeps == [2.0]
+        finals = [e for e in events if e.get("final")]
+        assert finals[0]["content"] == "Hello world"
+
+    def test_streaming_non_retryable_4xx_raises_chat_error(self):
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(401, text="bad key")
+
+        chat, sleeps = make_chat(handler)
+        with pytest.raises(ChatError, match="non-retryable"):
+            list(chat.complete([{"role": "user", "content": "hi"}], stream=True))
+        assert calls["n"] == 1
+        assert sleeps == []
+
+    def test_streaming_exhausting_retries_on_500s_raises_chat_error(self):
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(500, text="boom")
+
+        chat, sleeps = make_chat(handler)
+        with pytest.raises(ChatError, match="failed after 5 attempts"):
+            list(chat.complete([{"role": "user", "content": "hi"}], stream=True))
+        assert calls["n"] == 5
+        assert sleeps == [0.5, 1.0, 2.0, 4.0]
+
+    def test_streaming_transport_error_before_open_raises_after_retries(self):
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            raise httpx.ConnectError("connection refused")
+
+        chat, _ = make_chat(handler)
+        with pytest.raises(ChatError, match="failed after 5 attempts"):
+            list(chat.complete([{"role": "user", "content": "hi"}], stream=True))
+        assert calls["n"] == 5
+
+    def test_streaming_generator_close_releases_connection(self):
+        # Closing mid-stream must not raise; the httpx stream context is
+        # released cleanly via the finally block.
+        chat, _ = make_chat(stream_handler)
+        gen = chat.complete([{"role": "user", "content": "hi"}], stream=True)
+        first = next(gen)
+        assert "delta" in first
+        gen.close()  # must not raise
+
+    def test_streaming_sends_stream_payload_options(self):
+        seen: list[dict] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content)
+            seen.append(payload)
+            return stream_handler(request)
+
+        chat, _ = make_chat(handler)
+        list(chat.complete([{"role": "user", "content": "hi"}], stream=True))
+        assert seen[0]["stream"] is True
+        assert seen[0]["stream_options"] == {"include_usage": True}
