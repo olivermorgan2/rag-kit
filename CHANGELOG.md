@@ -3,6 +3,38 @@
 All notable changes to rag-kit are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and versions follow semver.
 
+## [1.1.0]
+
+Grounded chat over the indexed corpus, a single-shot `ask` MCP tool, and
+search refinements. Backwards-compatible with v1.0.0 collections.
+
+### Chat
+- Grounded conversation: condense-retrieve-answer orchestration
+  (`rag_kit.chat.answer_turn`) over the existing `hybrid_search` pipeline, with
+  numbered citations back to source files — FR-11
+- Server-Sent Events streaming of answers token-by-token from FastAPI; a
+  structured final event carries citations and token usage. Partial answers
+  are discarded on client disconnect — FR-13
+- Conversations and messages persist in SQLite (`conversations`, `messages`
+  tables in the existing registry DB); sidebar lists, resumes, and deletes
+  conversations — FR-11
+- `OpenAICompatibleChat` client with configurable `base_url` (OpenRouter
+  default) and `chat_model` setting; retry/backoff mirrors the embedding
+  client; default model `anthropic/claude-haiku-4.5` — FR-14
+
+### MCP
+- `ask(collection, question) -> {answer, citations}` added to the existing
+  collection-scoped MCP server (`rag_kit/mcp_server.py`): single-shot retrieve +
+  synthesize, same grounding rules as chat — FR-15
+
+### Search
+- Chunking-strategy selector in the Index view (sentence / token / semantic /
+  structure) plus target-size field; surfaces the existing incompatible-
+  collection full-rebuild flow — FR-16
+- Modified-date filter (`modified_after` / `modified_before`) on the web Search
+  view and the MCP `search` tool; `hybrid_search` accepts the range and filters
+  both legs — FR-17
+
 ## [1.0.0] - 2026-07-19
 
 First release. Everything below is new.

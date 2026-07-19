@@ -13,6 +13,7 @@ from rag_kit import mcp_server
 from rag_kit.collections import CollectionError
 from rag_kit.embeddings import EmbeddingError
 from rag_kit.indexer import JobAlreadyRunningError
+from rag_kit.llm import FakeChat
 
 
 @pytest.fixture()
@@ -257,3 +258,56 @@ def test_create_collection_exclude_pattern_shrinks_plan(home, corpus):
                                                 exclude="ch2*")
     assert out_all["plan"]["new"] == 2
     assert out_filtered["plan"]["new"] == 1
+
+
+# --------------------------------------------------------------------------- #
+# ask — single-shot grounded QA over a collection
+# --------------------------------------------------------------------------- #
+
+
+def test_ask_returns_answer_and_citations(home, corpus, monkeypatch):
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake", chunking="structure")
+    mcp_server.index_collection("book")
+    # A non-empty API key satisfies `ask`'s chat-key check; the actual value
+    # is irrelevant because OpenAICompatibleChat is patched out below.
+    monkeypatch.setenv("RAGKIT_API_KEY", "fake-test-key")
+
+    # The fake chat provider stands in for the real OpenAI-compatible client so
+    # the real `ask()` path runs end-to-end except for the network call.
+    fake_chat = FakeChat(["Stop the line when you detect a defect — that is jidoka."])
+    with patch.object(mcp_server, "OpenAICompatibleChat", return_value=fake_chat):
+        out = mcp_server.ask("book", "stop the line defect jidoka")
+
+    assert out["answer"] == "Stop the line when you detect a defect — that is jidoka."
+    assert out["collection"] == "book"
+    assert out["question"] == "stop the line defect jidoka"
+    # First turn (empty history) — condense_query short-circuits, so the
+    # rewritten query equals the question verbatim.
+    assert out["rewritten_query"] == "stop the line defect jidoka"
+    # Citations are non-empty and reference the retrieved chunks (path/heading
+    # fields match the search-result shape).
+    assert out["citations"], "expected at least one citation"
+    paths = {c["path"] for c in out["citations"]}
+    assert any(p.endswith("ch1.md") for p in paths)
+    assert all({"rank", "chunk_id", "path", "heading"} == set(c) for c in out["citations"])
+    assert all(c["rank"] == i + 1 for i, c in enumerate(out["citations"]))
+
+
+def test_ask_missing_api_key_raises_collection_error(home, corpus, monkeypatch):
+    # Use the fake embedding provider so the embedding API key check in
+    # `_services` does not fire first; the chat-provider key check in `ask`
+    # is the one under test.
+    mcp_server.create_collection(name="book", folders=[str(corpus)], scope="local",
+                                 model="fake")
+    mcp_server.index_collection("book")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("RAGKIT_API_KEY", raising=False)
+
+    with pytest.raises(CollectionError, match="RAGKIT_API_KEY or OPENROUTER_API_KEY"):
+        mcp_server.ask("book", "anything")
+
+
+def test_ask_unknown_collection_raises(home):
+    with pytest.raises(CollectionError, match="Unknown collection"):
+        mcp_server.ask("nope", "anything")
